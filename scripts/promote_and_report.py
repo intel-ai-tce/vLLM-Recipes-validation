@@ -10,6 +10,7 @@ import json
 import shutil
 from pathlib import Path
 from benchmark_statistics import format_metric
+from report_parallelism import parallelism_label, xpu_reporting_enabled
 
 
 def main() -> int:
@@ -37,6 +38,8 @@ def main() -> int:
         model = data["model"]
         safe = model.replace("/", "__")
         src_dir = result_file.parent
+        if xpu_reporting_enabled(args.hardware):
+            data["parallelism_label"] = parallelism_label(data, src_dir / "config.yml")
         hist_dir = history_models / safe
         if hist_dir.exists():
             shutil.rmtree(hist_dir)
@@ -131,14 +134,17 @@ def main() -> int:
         status = r.get("status", "FAIL")
         m = r.get("metrics", {})
         stages = r.get("stages", {})
-        adjustment = r.get("parallelism_adjustment") or {}
-        original = adjustment.get("recipe") or {}
-        effective = adjustment.get("effective") or {}
-        layout = (
-            f"TP {original.get('tp')}/DP {original.get('dp')} -> "
-            f"TP {effective.get('tp')}/DP {effective.get('dp')}"
-            if adjustment.get("changed") else "-"
-        )
+        if xpu_reporting_enabled(args.hardware):
+            layout = r["parallelism_label"]
+        else:
+            adjustment = r.get("parallelism_adjustment") or {}
+            original = adjustment.get("recipe") or {}
+            effective = adjustment.get("effective") or {}
+            layout = (
+                f"TP {original.get('tp')}/DP {original.get('dp')} -> "
+                f"TP {effective.get('tp')}/DP {effective.get('dp')}"
+                if adjustment.get("changed") else "-"
+            )
         error = html.escape(str(r.get("skip_reason") if status == "SKIP" else r.get("error", ""))) or "-"
         trs.append(
             "<tr>"
@@ -178,7 +184,7 @@ Generated: <code>{html.escape(generated_at)}</code></p>
 <div class='card'><strong>Failed</strong><br>{summary['failed']}</div>
 </div>
 <p>Quick performance workload: 128 input / 128 output, concurrency 1 by default; each result records the exact workload.</p>
-<table><thead><tr><th>Model</th><th>Status</th><th>TP/DP (recipe -> effective)</th><th>Convert</th><th>Startup</th><th>Benchmark</th><th>P99 TTFT ms</th><th>P99 TPOT ms</th><th>Output tok/s</th><th>Error</th></tr></thead>
+<table><thead><tr><th>Model</th><th>Status</th><th>{"TP / DP" if xpu_reporting_enabled(args.hardware) else "TP/DP (recipe -> effective)"}</th><th>Convert</th><th>Startup</th><th>Benchmark</th><th>P99 TTFT ms</th><th>P99 TPOT ms</th><th>Output tok/s</th><th>Error</th></tr></thead>
 <tbody>{''.join(trs)}</tbody></table>
 </body></html>"""
     latest_html = results_root / "weekly-summary.html"

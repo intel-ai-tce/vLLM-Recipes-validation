@@ -77,6 +77,7 @@ jobs:
       RECIPE_TOOLS_REPO: ${{ inputs.recipe_tools_repo || 'https://github.com/intel-ai-tce/vllm.git' }}
       RECIPE_TOOLS_REF: ${{ inputs.recipe_tools_ref || 'xpu_vllm_recipes_tool' }}
       RECIPE_AUTO_FIT_XPU_PARALLELISM: 'true'
+      XPU_PARALLELISM_REPORT: 'true'
       VLLM_IMAGE: ${{ inputs.vllm_image || 'vllm/vllm-openai-xpu:latest' }}
       RECIPES_BASE_URL: ${{ inputs.recipe_api_base || 'https://recipes.vllm.ai' }}
       VLLM_TEST_ENV_VARS: ${{ inputs.vllm_env_vars || '' }}
@@ -160,18 +161,12 @@ jobs:
           if p.exists():
               data = json.loads(p.read_text())
               lines += [f"**Discovered:** {data['tested']} · **Attempted:** {data.get('attempted', data['tested'] - data.get('skipped', 0))} · **Passed:** {data['passed']} · **Failed:** {data['failed']} · **Skipped:** {data.get('skipped', 0)}", '',
-                        '| Model | Status | TP/DP (recipe -> effective) | P99 TTFT ms | P99 TPOT ms | Output tok/s | Error |',
+                        '| Model | Status | TP / DP | P99 TTFT ms | P99 TPOT ms | Output tok/s | Error |',
                         '| --- | --- | --- | ---: | ---: | ---: | --- |']
               for r in data['models']:
                   m = r.get('metrics') or {}
                   err = str(r.get('skip_reason') if r.get('status') == 'SKIP' else r.get('error', '')).replace('|', '\\|').replace('\n', ' ')[:140]
-                  adj = r.get('parallelism_adjustment') or {}
-                  source = adj.get('recipe') or {}
-                  effective = adj.get('effective') or {}
-                  layout = (
-                      f"{source.get('tp')}/{source.get('dp')} -> {effective.get('tp')}/{effective.get('dp')}"
-                      if adj.get('changed') else '-'
-                  )
+                  layout = r.get('parallelism_label', 'N/A' if r.get('status') == 'SKIP' else 'Unknown')
                   lines.append(f"| `{r['model']}` | {r.get('status','-')} | {layout} | {m.get('p99_ttft_ms','-')} | {m.get('p99_tpot_ms','-')} | {m.get('output_throughput','-')} | {err or '-'} |")
           else:
               lines.append('No summary produced; see workflow logs and artifacts.')
