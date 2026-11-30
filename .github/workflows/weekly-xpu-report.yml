@@ -51,11 +51,29 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Select compatible validation runs and generate report
-        run: python3 scripts/report_weekly_xpu.py --output "$RUNNER_TEMP/xpu-report.md"
+        run: |
+          python3 scripts/report_weekly_xpu.py \
+            --output "$RUNNER_TEMP/xpu-report.md" \
+            --notification "$RUNNER_TEMP/xpu-notification.json"
       - name: Publish job summary
         run: cat "$RUNNER_TEMP/xpu-report.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v5
         with:
           name: xpu-weekly-report-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/xpu-report.md
+          path: |
+            ${{ runner.temp }}/xpu-report.md
+            ${{ runner.temp }}/xpu-notification.json
           retention-days: 90
+      - name: Send XPU weekly email via Teams workflow
+        if: ${{ vars.WEEKLY_REPORT_EMAIL_ENABLED == 'true' || vars.WEEKLY_REPORT_TEAMS_ENABLED == 'true' }}
+        env:
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$TEAMS_WEBHOOK_URL" ]]; then
+            echo '::error::XPU email enabled but TEAMS_WEBHOOK_URL secret is missing'
+            exit 1
+          fi
+          python3 scripts/send_teams_report.py \
+            --notification "$RUNNER_TEMP/xpu-notification.json"

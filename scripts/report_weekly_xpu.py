@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import tempfile
+from html import escape
 from pathlib import Path
 
 
@@ -133,9 +134,95 @@ def render(latest, baseline, hardware, runner):
     return '\n'.join(lines) + '\n'
 
 
+def make_email(latest, baseline, hardware, runner, repo, report_url):
+    from report_notifications import make_notification
+
+    run, data, meta = latest
+    previous_run, previous_data, previous_meta = baseline or ({}, {}, {})
+    mode = "comparison" if baseline else "baseline"
+    date = data.get("run_date") or meta.get("run_date") or run["created_at"][:10]
+    title = f"vLLM Recipes XPU Weekly {mode.title()} Report: {hardware} ({runner[0]}) - {date}"
+    notice = make_notification(previous_data, data, repo,
+                               previous_run.get("html_url", ""), run["html_url"])
+    old = {r["model"]: r for r in previous_data.get("models", [])}
+    new = {r["model"]: r for r in data["models"]}
+    # Match the Markdown report's comparable model policy.
+    for field, group in notice["performance"].items():
+        group["rows"] = [r for r in group["rows"]
+                         if cell(new[r["model"]], old[r["model"]], field)[1] != "-"]
+    if not baseline:
+        notice["newly_tested"] = []
+    def e(value):
+        return escape(str(value if value is not None else "-"), quote=True)
+    font = "font-family:Aptos,Arial,sans-serif;font-size:11pt;"
+    style = font + "border:1px solid #cbd5e1;padding:6px;vertical-align:top;"
+    def td(value, header=False, color=""):
+        tag = "th" if header else "td"
+        extra = "background:#e8eef5;text-align:left;" if header else ""
+        return f'<{tag} style="{style}{extra}{color}">{e(value)}</{tag}>'
+    html = [f'<html><body style="{font}"><h2 style="{font}font-size:16pt;">{e(title)}</h2>',
+            f'<p style="{font}"><b>Hardware:</b> {e(hardware)}<br><b>Runner:</b> {e(runner[0])} / {e(runner[1])}<br>',
+            f'<b>Latest:</b> <a href="{e(run["html_url"])}">#{e(run["run_number"])}</a><br>']
+    if baseline:
+        html.append(f'<b>Reference:</b> <a href="{e(previous_run["html_url"])}">#{e(previous_run["run_number"])}</a><br>')
+    else:
+        html.append('<b>Mode:</b> Standalone baseline (no comparison)<br>')
+    html.append(f'<a href="{e(report_url)}">GitHub report and artifacts</a></p>')
+    for label, entry in [("Latest", latest), ("Reference", baseline)]:
+        if entry:
+            tools = entry[2].get("recipe_tools", {})
+            html.append(f'<p style="{font}"><b>{label} image:</b> {e(tools.get("image"))} ({e(tools.get("image_id"))})<br><b>{label} tools:</b> {e(tools.get("repository"))} @ {e(tools.get("commit"))}</p>')
+    html.append('<p style="' + font + '">' + ' &middot; '.join(f'<b>{k.title()}:</b> {e(data.get(k, 0))}' for k in ("tested", "passed", "failed", "skipped")) + '</p>')
+    headers = ["Model", "Status", "TP / DP"]
+    if baseline:
+        headers += ["Previous status", "Previous TP / DP"]
+    fields = [("output_throughput", "Output tok/s", 1), ("p99_ttft_ms", "P99 TTFT ms", -1), ("p99_tpot_ms", "P99 TPOT ms", -1)]
+    for _, label, _ in fields:
+        headers.append(label)
+        if baseline:
+            headers += ["Previous " + label, "Change %"]
+    headers.append("Error / skip reason")
+    html.append(f'<table style="{font}border-collapse:collapse;"><thead><tr>' + ''.join(td(h, True) for h in headers) + '</tr></thead><tbody>')
+    status_colors = {"PASS": "color:#166534;", "FAIL": "color:#b91c1c;", "SKIP": "color:#64748b;"}
+    for model, row in sorted(new.items(), key=lambda item: item[0].lower()):
+        before = old.get(model)
+        cells = [td(model), td(row.get("status"), color=status_colors.get(row.get("status"), "")), td(row.get("parallelism_label"))]
+        if baseline:
+            status = before.get("status") if before else "NEW"
+            cells += [td(status, color=status_colors.get(status, "")), td(before.get("parallelism_label") if before else "-")]
+        for field, _, direction in fields:
+            value, delta = cell(row, before, field)
+            cells.append(td(value))
+            if baseline:
+                color = ""
+                if delta != "-":
+                    change = (metric(row, field) / metric(before, field) - 1) * 100
+                    if abs(change) >= 3:
+                        color = "color:#166534;" if change * direction > 0 else "color:#b91c1c;"
+                cells += [td(cell(before, None, field)[0] if before else "-"), td(delta, color=color)]
+        cells.append(td(row.get("skip_reason") or row.get("error") or "-"))
+        html.append('<tr>' + ''.join(cells) + '</tr>')
+    html.append('</tbody></table>')
+    if baseline:
+        removed = sorted(old.keys() - new.keys())
+        if removed:
+            html.append('<p><b>Models absent from latest:</b> ' + ', '.join(map(e, removed)) + '</p>')
+        html.append('<p>Changes are omitted for non-PASS or different/unknown TP/DP. Green/red indicates improvement/regression of at least 3%; review benchmark settings and image changes before attributing regressions.</p>')
+    html.append('</body></html>')
+    notice.update({"report_type": "xpu_weekly", "comparison_mode": mode,
+                   "title": title, "email_subject": title, "date": date,
+                   "hardware": hardware, "runner_tag": runner[0], "runner_name": runner[1],
+                   "skipped": data.get("skipped", 0), "previous_run_id": previous_data.get("run_id", ""),
+                   "report_url": report_url, "exact_report_url": report_url,
+                   "report_history_url": f"https://github.com/{repo}/actions/workflows/weekly-xpu-report.yml",
+                   "wiki_url": "", "email_html": "\n".join(html)})
+    return notice
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--notification', type=Path)
     args = parser.parse_args()
     repo = os.environ['GH_REPO']
     hardware = os.environ.get('HARDWARE', '')
@@ -171,7 +258,12 @@ def main():
         reference = select(baseline_id, latest[0]['run_number'], runner)
         if not reference and (mode == 'comparison' or baseline_id):
             raise SystemExit('No earlier full-catalog run with the same hardware, runner tag and physical runner name')
-    args.output.write_text(render(latest, reference[0] if reference else None, hardware, runner))
+    baseline = reference[0] if reference else None
+    args.output.write_text(render(latest, baseline, hardware, runner), encoding="utf-8")
+    if args.notification:
+        report_url = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+        notification = make_email(latest, baseline, hardware, runner, repo, report_url)
+        args.notification.write_text(json.dumps(notification, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == '__main__':

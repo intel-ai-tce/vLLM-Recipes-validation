@@ -178,6 +178,37 @@ def build_email_html(n: dict) -> str:
 
 def build_payloads(n: dict) -> list[dict]:
     """One Teams overview post, carrying full HTML for the email branch."""
+    if n.get("report_type") == "xpu_weekly":
+        # Preserve the Teams trigger marker and Date fact position used by
+        # the existing Power Automate weekly email action.
+        for field in ("email_subject", "email_html"):
+            if not isinstance(n.get(field), str) or not n[field].strip():
+                raise ValueError(f"XPU notification requires nonempty {field}")
+        overview = build_payload(n)
+        card = overview["attachments"][0]["content"]
+        card["body"][0]["text"] = n["email_subject"]
+        card["body"][2]["facts"].insert(4, {
+            "title": "Skipped", "value": str(n.get("skipped", 0)),
+        })
+        if n.get("comparison_mode") == "baseline":
+            # No status transitions exist for a standalone report.
+            card["body"][2]["facts"] = card["body"][2]["facts"][:5]
+            card["body"][3:5] = [{
+                "type": "TextBlock", "text": "Standalone baseline; no comparison.",
+                "wrap": True,
+            }]
+        overview.update({
+            "report_type": "xpu_weekly",
+            "comparison_mode": n.get("comparison_mode", ""),
+            "hardware": n.get("hardware", ""),
+            "runner_tag": n.get("runner_tag", ""),
+            "runner_name": n.get("runner_name", ""),
+            "email_subject": n["email_subject"],
+            "email_html": n["email_html"],
+            "date": n.get("date", ""),
+            "nightly_email_html": "",
+        })
+        return [overview]
     if not n.get("performance"):
         raise ValueError("Notification JSON lacks performance; rerun weekly report generation")
     overview = build_payload(n)
