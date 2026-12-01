@@ -13,10 +13,11 @@ on:
         default: arc_pro_b70
         type: string
       runner_tag:
-        description: 'Select B70 runner: 3c (3 GPUs) or 4c (4 GPUs)'
+        description: 'Select B70 runner: 1c, 3c (3 GPUs) or 4c (4 GPUs)'
         required: true
         type: choice
         options:
+          - 1c
           - 3c
           - 4c
         default: 3c

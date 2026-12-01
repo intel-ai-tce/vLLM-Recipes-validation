@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       runner_tag:
-        description: 'Select B70 runner: 3c (3 GPUs) or 4c (4 GPUs)'
+        description: 'Select B70 runner: 1c, 3c (3 GPUs) or 4c (4 GPUs)'
         type: choice
         required: true
         options:
+          - 1c
           - 3c
           - 4c
-        default: 3c
+        default: 4c
 
 permissions:
   contents: read
