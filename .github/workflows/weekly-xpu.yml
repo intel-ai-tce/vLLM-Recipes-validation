@@ -53,12 +53,12 @@ on:
         description: 'vLLM engine ready timeout in seconds; blank uses repository default'
         required: false
         type: string
-        default: ''
+        default: '5400'
       server_start_timeout:
         description: 'Server startup timeout in seconds; blank uses repository default'
         required: false
         type: string
-        default: ''
+        default: '6000'
 
 permissions:
   contents: write
@@ -89,8 +89,8 @@ jobs:
       BENCH_NUM_PROMPTS: '20'
       # Manual dispatch input > repository variable > built-in default.
       # Keep engine registration timeout below the external readiness limit.
-      VLLM_ENGINE_READY_TIMEOUT_S: ${{ inputs.engine_ready_timeout || vars.VLLM_ENGINE_READY_TIMEOUT_S || '1800' }}
-      SERVER_START_TIMEOUT_SEC: ${{ inputs.server_start_timeout || vars.SERVER_START_TIMEOUT_SEC || '2400' }}
+      VLLM_ENGINE_READY_TIMEOUT_S: ${{ inputs.engine_ready_timeout || vars.VLLM_ENGINE_READY_TIMEOUT_S || '5400' }}
+      SERVER_START_TIMEOUT_SEC: ${{ inputs.server_start_timeout || vars.SERVER_START_TIMEOUT_SEC || '6000' }}
       VALIDATION_RUN_ID: run-${{ github.run_number }}-attempt-${{ github.run_attempt }}
 
     steps:

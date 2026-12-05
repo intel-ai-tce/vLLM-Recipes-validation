@@ -97,6 +97,16 @@ on:
         required: false
         type: string
         default: xpu_vllm_recipes_tool
+      engine_ready_timeout:
+        description: 'vLLM engine ready timeout in seconds; blank uses repository default'
+        required: false
+        type: string
+        default: '5400'
+      server_start_timeout:
+        description: 'Server startup timeout in seconds; blank uses repository default'
+        required: false
+        type: string
+        default: '6000'
 
 permissions:
   contents: read
@@ -129,7 +139,8 @@ jobs:
       RECIPE_TOOLS_REF: ${{ inputs.recipe_tools_ref }}
       HF_HOME: ${{ vars.HF_HOME }}
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
-      SWEEP_SERVER_READY_TIMEOUT: '1800'
+      VLLM_ENGINE_READY_TIMEOUT_S: ${{ inputs.engine_ready_timeout || vars.VLLM_ENGINE_READY_TIMEOUT_S || '5400' }}
+      SWEEP_SERVER_READY_TIMEOUT: ${{ inputs.server_start_timeout || vars.SERVER_START_TIMEOUT_SEC || '6000' }}
 
     steps:
       - name: Checkout validation harness
