@@ -147,7 +147,7 @@ DOCKER_ENV=(
  -e "CONTEXT_LENGTHS=$CONTEXT_LENGTHS"
  -e "CONTEXT_NUM_PROMPTS=$CONTEXT_NUM_PROMPTS"
  -e "RECIPE_TOOL_PATH=$TOOL_PATH" -e HF_HOME=/hf-cache -e HF_HUB_CACHE=/hf-cache/hub
- -e HOME=/tmp/vllm-home
+ -e HOME=/tmp/vllm-home -e PYTHONUNBUFFERED=1
 )
 if [[ -n "${HF_TOKEN:-}" ]]; then DOCKER_ENV+=(-e "HF_TOKEN=$HF_TOKEN"); fi
 for name in ZE_AFFINITY_MASK ONEAPI_DEVICE_SELECTOR SYCL_DEVICE_FILTER HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
@@ -171,6 +171,9 @@ docker run --rm \
   "$VLLM_IMAGE" -lc '
     set -euo pipefail
     mkdir -p "$HOME"
+    # The mounted Recipes ref and installed benchmark CLI can differ.
+    vllm --version > /output/vllm-version.txt 2>&1 || true
+    vllm bench sweep serve --help > /output/vllm-sweep-serve-help.txt 2>&1 || true
     python3 - <<"PY"
 import json, torch
 if not torch.xpu.is_available():
@@ -198,13 +201,24 @@ PY
       --sweep-stage "$SWEEP_STAGE" --sweep-out-dir /output/sweep \
       "${CONVERTER_ARGS[@]}"
     cd /output/sweep
+    # Standalone stages and context-sweep failures need reporting too.
+    # Preserve the original exit code, and let a full sweep own its report.
+    report_on_exit() {
+      rc=$?
+      trap - EXIT
+      if [[ -f ./report.py && ! -f ./sweep-report.html ]]; then
+        python3 ./report.py || echo "Warning: partial report generation failed" >&2
+      fi
+      exit "$rc"
+    }
+    trap report_on_exit EXIT
     case "$SWEEP_STAGE" in
       all)
         if [[ "$ENABLE_CONTEXT_SWEEP" == true ]]; then
           # The context sweep must use the selected layout; then downstream
           # stages consume the updated parallel-layout-config.yml.
           bash ./run_parallel_layout_sweep.sh \
-            --server-ready-timeout "$SWEEP_SERVER_READY_TIMEOUT"
+            --show-stdout --server-ready-timeout "$SWEEP_SERVER_READY_TIMEOUT"
           python3 ./recommend_parallel_layout.py
           python3 "$RECIPE_TOOL_PATH/sweep/context_length_sweep.py" \
             --config /output/sweep/parallel-layout-config.yml \
@@ -220,21 +234,21 @@ PY
             --server-timeout "$SWEEP_SERVER_READY_TIMEOUT" \
             --apply
           bash ./run_full_sweep.sh --stages concurrency,scheduler \
-            --server-ready-timeout "$SWEEP_SERVER_READY_TIMEOUT"
+            --show-stdout --server-ready-timeout "$SWEEP_SERVER_READY_TIMEOUT"
         else
-          bash ./run_full_sweep.sh --server-ready-timeout "$SWEEP_SERVER_READY_TIMEOUT"
+          bash ./run_full_sweep.sh --show-stdout --server-ready-timeout "$SWEEP_SERVER_READY_TIMEOUT"
         fi
         ;;
       parallel-layout)
-        bash ./run_parallel_layout_sweep.sh --server-ready-timeout "$SWEEP_SERVER_READY_TIMEOUT"
+        bash ./run_parallel_layout_sweep.sh --show-stdout --server-ready-timeout "$SWEEP_SERVER_READY_TIMEOUT"
         python3 ./recommend_parallel_layout.py
         ;;
       concurrency)
-        bash ./run_concurrency_sweep.sh --server-ready-timeout "$SWEEP_SERVER_READY_TIMEOUT"
+        bash ./run_concurrency_sweep.sh --show-stdout --server-ready-timeout "$SWEEP_SERVER_READY_TIMEOUT"
         python3 ./recommend_concurrency.py
         ;;
       scheduler)
-        bash ./run_sweep.sh --server-ready-timeout "$SWEEP_SERVER_READY_TIMEOUT"
+        bash ./run_sweep.sh --show-stdout --server-ready-timeout "$SWEEP_SERVER_READY_TIMEOUT"
         python3 ./recommend.py
         ;;
     esac
