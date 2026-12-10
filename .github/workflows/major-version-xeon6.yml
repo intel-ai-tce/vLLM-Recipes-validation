@@ -213,6 +213,13 @@ jobs:
                       f.write(f'\n[Published history for this attempt]({base}/{repo}/tree/{branch}/{history})\n')
                   f.write('\nThe full HTML report and per-model logs are also included in the workflow artifact.\n')
           PYREPORT
+          if [[ -d "${RESULT_ROOT:-}" ]]; then
+            {
+              printf '# Xeon 6 major validation: %s\n\n' "$REQUESTED_VERSION"
+              printf 'Docker image: `%s`\n\n' "${VLLM_IMAGE:-unknown}"
+              cat "$GITHUB_STEP_SUMMARY"
+            } > "$RESULT_ROOT/job-summary.md"
+          fi
 
       - name: Record pinned release and workload metadata for comparisons
         if: always()
@@ -246,6 +253,29 @@ jobs:
           root.mkdir(parents=True, exist_ok=True)
           (root / 'major-run-metadata.json').write_text(json.dumps(value, indent=2) + '\n')
           PYMETA
+
+      - name: Preserve comparison metadata in published history
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYHISTORY'
+          import json, os, shutil
+          from pathlib import Path
+          root = Path(os.environ['RESULT_ROOT'])
+          metadata = root / 'run-metadata.json'
+          if metadata.is_file():
+              record = json.loads(metadata.read_text())
+              path = Path(record['history_path'])
+              if (len(path.parts) != 3 or path.parts[0] != 'history'
+                      or '..' in path.parts or path.name != os.environ['VALIDATION_RUN_ID']
+                      or not path.is_dir()):
+                  raise SystemExit('Invalid published history path')
+              for name in ('major-run-metadata.json', 'run-metadata.json', 'job-summary.md'):
+                  source = root / name
+                  if source.is_file():
+                      shutil.copy2(source, path / name)
+          PYHISTORY
 
       - name: Upload major-version results
         if: always()

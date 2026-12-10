@@ -226,6 +226,8 @@ def main():
                        args.start_version, args.end_version,
                        allow_tool_source_change=args.allow_tool_source_change)
     generate_range(runs, args.repo, args.output_dir)
+    from major_history import annotate_report
+    annotate_report(args.output_dir, runs)
     print("Major release range:", " → ".join(version_name(r) for r in runs))
 
 

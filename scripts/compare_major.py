@@ -148,6 +148,9 @@ def compatible(first: dict, second: dict, *, allow_tool_source_change: bool = Fa
     # Never bypass the warmup check, including for legacy metadata.
     if str(a.get("bench_num_warmups", "0")) != str(b.get("bench_num_warmups", "0")):
         return False
+    if a.get("history_inferred") or b.get("history_inferred"):
+        from major_history import history_compatible
+        return history_compatible(first, second, allow_tool_source_change)
     # Other settings in legacy runs may be unverified, so check model IDs.
     if a.get("legacy_inferred") or b.get("legacy_inferred"):
         if allow_tool_source_change:
@@ -203,7 +206,7 @@ def select_pair(candidates: list[dict], *, allow_tool_source_change: bool = Fals
                      "check workload and warmup settings.")
 
 
-def candidates_from_github(repo: str, limit: int) -> list[dict]:
+def candidates_from_artifacts(repo: str, limit: int) -> list[dict]:
     """Use actual run artifacts, never guess pinned version from run number."""
     api = f"repos/{repo}/actions/workflows/major-version-xeon6.yml/runs?status=completed&per_page=100"
     # --paginate emits one JSON object per page; --jq flattens consistently.
@@ -268,6 +271,23 @@ def candidates_from_github(repo: str, limit: int) -> list[dict]:
             # Scan the full window: newer-by-version may have run earlier in time.
             # Only selecting the first available pair could pick older versions.
     return found
+
+
+def candidates_from_github(repo: str, limit: int) -> list[dict]:
+    """Combine recent Actions artifacts and permanent validation branches."""
+    from major_history import candidates_from_branches, merge_candidates
+
+    try:
+        artifacts = candidates_from_artifacts(repo, limit)
+    except subprocess.CalledProcessError as exc:
+        print(f"Actions candidate discovery failed: {exc}")
+        artifacts = []
+    try:
+        branches = candidates_from_branches(repo, artifacts)
+    except (subprocess.CalledProcessError, ValueError) as exc:
+        print(f"Branch candidate discovery failed: {exc}")
+        branches = []
+    return merge_candidates(artifacts, branches)
 
 
 def tool_source_warning(baseline: dict, candidate: dict) -> str | None:
@@ -532,6 +552,8 @@ def main() -> None:
     pair = select_pair(candidates_from_github(args.repo, args.scan_limit),
                        allow_tool_source_change=args.allow_tool_source_change)
     generate(*pair, repo=args.repo, output=args.output_dir)
+    from major_history import annotate_report
+    annotate_report(args.output_dir, pair)
     print("Major comparison:", pair[0]["metadata"]["version"], "→",
           pair[1]["metadata"]["version"])
 

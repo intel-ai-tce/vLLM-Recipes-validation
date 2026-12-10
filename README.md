@@ -46,6 +46,26 @@ Manual workflow inputs also support an individual `model`, a `vllm_image`, and o
 
 See [the detailed guide](docs/validation-workflows.md#8-reading-github-actions-results) for result interpretation and publication details.
 
+## Historical major-version comparisons
+
+The Xeon 6 major report prefers eligible Actions artifacts and automatically
+recovers missing runs from `validated-xeon6-v*` branch history. The artifact
+scan limit does not restrict branch discovery. The existing `start_version`
+and `end_version` inputs can therefore select older releases after artifact
+expiration. Missing or incompatible requested endpoints still fail explicitly.
+
+Recovered history must contain a complete discovery catalog and matching model
+results. If original dispatch metadata is absent, recorded image, environment,
+recipe-tool provenance and benchmark workloads must support the comparison.
+The report identifies inferred metadata and links each selected source;
+performance differences remain observational, not release-only effects.
+
+New major validations preserve `major-run-metadata.json`, `run-metadata.json`
+and the model-results `job-summary.md` alongside the existing summary and
+benchmark evidence in the version-specific history directory. These Git
+contents are independent of Actions artifact retention. Do not place secrets
+in workflow inputs or published validation metadata.
+
 ## Results and scope
 
 - Each model runs in an official Docker container with `serve_with_recipe.sh`, generated `config.yml` / `env.sh`, vLLM server, and `vllm bench serve`.
