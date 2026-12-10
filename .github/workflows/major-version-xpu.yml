@@ -1,0 +1,208 @@
+name: Major Version Intel XPU Recipe Validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      hardware:
+        description: Recipes hardware identifier
+        required: true
+        default: arc_pro_b70
+      runner_tag:
+        description: B70 runner GPU count
+        type: choice
+        required: true
+        options: [1c, 3c, 4c]
+        default: 3c
+      vllm_version:
+        description: Fixed release (e.g. v0.34.0)
+        required: true
+        default: v0.34.0
+      vllm_image:
+        description: Optional pinned XPU image override
+        required: false
+        default: ''
+      benchmark_runs:
+        description: Measured repetitions per model
+        type: number
+        required: true
+        default: 1
+      model:
+        description: Exact model ID; blank validates all
+        required: false
+        default: ''
+      skip_models:
+        description: Comma/space-separated model IDs to skip
+        required: false
+        default: ''
+      recipe_tools_repo:
+        description: Recipe tools Git URL
+        required: true
+        default: https://github.com/intel-ai-tce/vllm.git
+      recipe_tools_ref:
+        description: Recipe tools branch, tag or commit
+        required: true
+        default: xpu_vllm_recipes_tool
+      recipe_api_base:
+        description: Recipe API URL
+        required: false
+        default: https://recipes.vllm.ai
+      vllm_env_vars:
+        description: Optional nonsecret KEY=VALUE overrides
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: major-version-xpu-${{ inputs.hardware }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: [self-hosted, Linux, X64, recipe-validation, local, b70, "${{ inputs.runner_tag }}"]
+    timeout-minutes: 10080
+    env:
+      HARDWARE: ${{ inputs.hardware }}
+      REQUESTED_VERSION: ${{ inputs.vllm_version }}
+      REQUESTED_IMAGE: ${{ inputs.vllm_image }}
+      RECIPE_TOOLS_REPO: ${{ inputs.recipe_tools_repo }}
+      RECIPE_TOOLS_REF: ${{ inputs.recipe_tools_ref }}
+      RECIPE_AUTO_FIT_XPU_PARALLELISM: 'true'
+      XPU_PARALLELISM_REPORT: 'true'
+      RECIPES_BASE_URL: ${{ inputs.recipe_api_base || 'https://recipes.vllm.ai' }}
+      VLLM_TEST_ENV_VARS: ${{ inputs.vllm_env_vars }}
+      TEST_MODEL: ${{ inputs.model }}
+      SKIP_MODELS: ${{ inputs.skip_models }}
+      HF_HOME: ${{ vars.HF_HOME }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      BENCH_NUM_PROMPTS: '100'
+      BENCH_NUM_RUNS: ${{ inputs.benchmark_runs }}
+      VLLM_ENGINE_READY_TIMEOUT_S: '5400'
+      SERVER_START_TIMEOUT_SEC: '7200'
+      BENCH_TIMEOUT_SEC: '7200'
+      VALIDATION_RUN_ID: major-xpu-${{ github.run_number }}-attempt-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Resolve pinned release and check runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$HARDWARE" =~ ^[a-z][a-z0-9_]*$ ]] || exit 2
+          version="v${REQUESTED_VERSION#v}"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
+          [[ "$BENCH_NUM_RUNS" =~ ^[1-9][0-9]*$ ]] || exit 2
+          image="${REQUESTED_IMAGE:-vllm/vllm-openai-xpu:${version}}"
+          [[ "$image" != *[[:space:]]* && "$image" != *:latest ]] || exit 2
+          echo "VLLM_IMAGE=$image" >> "$GITHUB_ENV"
+          echo "VALIDATED_BRANCH=validated-${HARDWARE}-${version}" >> "$GITHUB_ENV"
+          compgen -G '/dev/dri/renderD*' >/dev/null
+          docker info >/dev/null
+          command -v xpu-smi >/dev/null && xpu-smi discovery || true
+          docker pull "$image"
+          printf '## Pinned XPU release\n\nImage: `%s`\n\n' "$image" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Initialize isolated scratch and HF cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/xpu-major-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$scratch/work" "$scratch/results"
+          echo "WORK_ROOT=$scratch/work" >> "$GITHUB_ENV"
+          echo "RESULT_ROOT=$scratch/results" >> "$GITHUB_ENV"
+          cache="${HF_HOME:-$HOME/.cache/huggingface}"
+          [[ "$cache" = /* ]] || exit 2
+          mkdir -p "$cache"
+          cache="$(readlink -f "$cache")"
+          probe="$(mktemp "$cache/.major-write-XXXXXX")"
+          rm -f "$probe"
+          echo "HF_HOME=$cache" >> "$GITHUB_ENV"
+          df -h "$cache"
+
+      - name: Restore release-specific catalog
+        run: ./scripts/hydrate_validated.sh
+
+      - name: Validate pinned XPU release
+        id: test
+        continue-on-error: true
+        run: ./scripts/weekly.sh
+
+      - name: Restore scratch ownership
+        if: always() && env.RESULT_ROOT != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          if docker image inspect "$VLLM_IMAGE" >/dev/null 2>&1; then
+            for dir in "$WORK_ROOT" "$RESULT_ROOT"; do
+              [[ -d "$dir" ]] || continue
+              docker run --rm --user 0:0 --entrypoint /bin/sh \
+                -v "$dir:/repair" "$VLLM_IMAGE" \
+                -c 'chown -R "$1:$2" /repair' _ "$(id -u)" "$(id -g)"
+            done
+          fi
+
+      - name: Report pinned release results
+        if: always() && env.RESULT_ROOT != ''
+        shell: bash
+        run: |
+          python3 - <<'PYREPORT'
+          import json, os
+          from pathlib import Path
+          from scripts.benchmark_statistics import format_metric
+          root = Path(os.environ['RESULT_ROOT'])
+          keys = ('HARDWARE', 'REQUESTED_VERSION', 'VLLM_IMAGE', 'RECIPE_TOOLS_REPO',
+                  'RECIPE_TOOLS_REF', 'RECIPES_BASE_URL', 'BENCH_NUM_PROMPTS',
+                  'BENCH_NUM_RUNS', 'TEST_MODEL', 'SKIP_MODELS')
+          metadata = {key.lower(): os.environ.get(key, '') for key in keys}
+          (root / 'major-run-metadata.json').write_text(json.dumps(metadata, indent=2))
+          report = root / 'weekly-summary.json'
+          def cell(value):
+              return str(value).replace('|', '\\|').replace('\n', ' ')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              if not report.is_file():
+                  out.write('No validation summary produced.\n')
+              else:
+                  data = json.loads(report.read_text())
+                  out.write(' | '.join(f'{k}: {data.get(k, 0)}' for k in
+                            ('tested', 'passed', 'failed', 'skipped')) + '\n\n')
+                  out.write('| Model | Status | TP / DP | Output tok/s | P99 TTFT ms | P99 TPOT ms | Error |\n')
+                  out.write('| --- | --- | --- | ---: | ---: | ---: | --- |\n')
+                  for item in data.get('models', []):
+                      cols = [item['model'], item.get('status'), item.get('parallelism_label', '-'),
+                              *[format_metric(item, k) for k in ('output_throughput', 'p99_ttft_ms', 'p99_tpot_ms')],
+                              item.get('error') or item.get('skip_reason') or '-']
+                      out.write('| ' + ' | '.join(map(cell, cols)) + ' |\n')
+          PYREPORT
+
+      - name: Upload major-version results
+        if: always() && env.RESULT_ROOT != ''
+        uses: actions/upload-artifact@v5
+        with:
+          name: xpu-${{ env.HARDWARE }}-major-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.RESULT_ROOT }}/
+            history/**/${{ env.VALIDATION_RUN_ID }}/
+          retention-days: 90
+
+      - name: Upload validated bundles
+        if: always() && steps.test.outcome != 'skipped'
+        uses: actions/upload-artifact@v5
+        with:
+          name: xpu-${{ env.HARDWARE }}-major-validated-${{ github.run_number }}-${{ github.run_attempt }}
+          path: validated/
+          retention-days: 90
+
+      - name: Publish release-specific catalog
+        if: always() && steps.test.outcome != 'skipped'
+        run: ./scripts/publish_validated.sh
+
+      - name: Cleanup isolated scratch
+        if: always() && env.RESULT_ROOT != ''
+        shell: bash
+        run: |
+          rm -rf -- "$WORK_ROOT" "$RESULT_ROOT"
+
+      - name: Fail job if validation failed
+        if: steps.test.outcome == 'failure'
+        run: exit 1
