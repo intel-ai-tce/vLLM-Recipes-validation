@@ -65,7 +65,9 @@ class RangeTests(unittest.TestCase):
             self.assertNotIn('| Assessment |', md)
             self.assertIn('color:#16733a', email)
             self.assertIn('color:#b42318', email)
-            self.assertLess(email.index('<h2>'), email.index('Validation scope:'))
+            self.assertRegex(email, r'<h2(?:\s[^>]*)?>')
+            self.assertIn('Validation scope:', email)
+            self.assertLess(email.index('<h2'), email.index('Validation scope:'))
 
 
 if __name__ == '__main__':
