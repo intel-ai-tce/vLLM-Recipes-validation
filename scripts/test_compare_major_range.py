@@ -26,6 +26,27 @@ class RangeTests(unittest.TestCase):
                          ['v0.32.0', 'v0.33.0', 'v0.34.0'])
         self.assertEqual(len(choose_runs(runs)), 2)
 
+    def test_latest_run_matches_default_even_if_history_incompatible(self):
+        from compare_major import select_pair
+        old = run('v0.33.0', 19)
+        older = run('v0.34.0', 20)
+        latest = run('v0.34.0', 22, 90)
+        candidate = run('v0.35.0', 23, 100)
+        for item in (latest, candidate):
+            item['metadata']['bench_num_warmups'] = '5'
+        candidates = [older, old, candidate, latest]
+        selected = choose_runs(candidates, 'v0.33.0', 'v0.35.0')
+        self.assertEqual([r['run_id'] for r in selected], ['19', '22', '23'])
+        self.assertEqual(tuple(selected[-2:]), select_pair(candidates))
+        with tempfile.TemporaryDirectory() as td:
+            generate_range(selected, 'org/repo', Path(td))
+            md = (Path(td) / 'latest.md').read_text()
+            email = json.loads((Path(td) / 'notification.json').read_text())['email_html']
+            self.assertIn('performance assessment suppressed', md)
+            self.assertIn('performance assessment suppressed', email)
+            self.assertNotIn('🔴 90.00', md)
+            self.assertIn('🟢 100.00', md)
+
     def test_unknown_endpoint_rejected(self):
         with self.assertRaisesRegex(ValueError, 'end version'):
             choose_runs([run('v0.33.0', 33), run('v0.34.0', 34)], end_version='v0.35.0')

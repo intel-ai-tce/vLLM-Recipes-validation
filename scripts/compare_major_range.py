@@ -8,8 +8,9 @@ from html import escape
 import json
 from pathlib import Path
 
-from compare_major import (candidates_from_github, compatible, complete, eligible,
+from compare_major import (candidates_from_github, compatible,
                            generate, release, tool_source_warning)
+from compare_major import latest_by_release
 from compare_weekly import METRICS, number
 from email_font import apply_aptos
 from benchmark_statistics import format_metric
@@ -23,16 +24,13 @@ def version_name(run: dict) -> str:
 
 def choose_runs(candidates: list[dict], start_version: str = "", end_version: str = "",
                 *, allow_tool_source_change: bool = False) -> list[dict]:
-    """Select one compatible attempt per distinct release, sorted by semver."""
+    """Select latest eligible runs without backtracking."""
     if start_version and end_version and release(start_version) >= release(end_version):
         raise ValueError("start_version must be lower than end_version")
-    by_version: dict[tuple[int, int, int], list[dict]] = {}
-    for run in candidates:
-        if eligible(run["metadata"]) and complete(run["summary"]):
-            by_version.setdefault(release(run["metadata"]["version"]), []).append(run)
+    by_version = latest_by_release(candidates)
     versions = sorted(by_version)
     if not versions:
-        raise ValueError("No eligible major validation artifacts")
+        raise ValueError("No eligible major validation artifacts or history")
     upper = release(end_version) if end_version else versions[-1]
     if upper not in by_version:
         raise ValueError(f"No eligible run found for end version {end_version}")
@@ -45,28 +43,12 @@ def choose_runs(candidates: list[dict], start_version: str = "", end_version: st
         if not prior:
             raise ValueError("No lower-release validation found")
         lower = prior[-1]
-    requested = [v for v in versions if lower <= v <= upper]
-    # Prefer the newest run of each release, but allow an earlier attempt of that
-    # same release when it is the only one compatible with adjacent releases.
-    selected: list[dict] = []
-
-    def solve(index: int) -> bool:
-        if index == len(requested):
-            return True
-        for run in by_version[requested[index]]:
-            if selected and not compatible(selected[-1], run,
-                    allow_tool_source_change=allow_tool_source_change):
-                continue
-            selected.append(run)
-            if solve(index + 1):
-                return True
-            selected.pop()
-        return False
-
-    if not solve(0):
-        raise ValueError("No workload-compatible run for every release in the requested range")
+    selected = [by_version[v] for v in versions if lower <= v <= upper]
     if len(selected) < 2:
         raise ValueError("At least two distinct releases are required")
+    if len(selected) == 2 and not compatible(
+            *selected, allow_tool_source_change=allow_tool_source_change):
+        raise ValueError("Latest runs are not workload-compatible; older runs will not be substituted")
     return selected
 
 
@@ -76,7 +58,8 @@ def status_rows(runs: list[dict]) -> list[tuple[str, list[str]]]:
             for model in sorted(set().union(*(set(rows) for rows in data)))]
 
 
-def metric_cells(runs: list[dict], model: str, metric: str, direction: int):
+def metric_cells(runs: list[dict], model: str, metric: str, direction: int,
+                 comparable=None):
     """Return values plus colors, relative to the immediately preceding version.
 
     No metric is assessed unless both adjacent versions passed the same model.
@@ -88,7 +71,7 @@ def metric_cells(runs: list[dict], model: str, metric: str, direction: int):
         row = data.get(model)
         value = number((row.get("metrics") or {}).get(metric)) if row and row.get("status") == "PASS" else None
         color = "neutral"
-        if i and value is not None:
+        if i and value is not None and (comparable is None or comparable[i - 1]):
             prev = rows[i - 1].get(model)
             previous = number((prev.get("metrics") or {}).get(metric)) if prev and prev.get("status") == "PASS" else None
             if previous is not None and previous > 0:
@@ -99,8 +82,17 @@ def metric_cells(runs: list[dict], model: str, metric: str, direction: int):
     return result
 
 
-def generate_range(runs: list[dict], repo: str, output: Path) -> None:
+def generate_range(runs: list[dict], repo: str, output: Path, *,
+                   allow_tool_source_change: bool = False) -> None:
+    comparable = [compatible(a, b, allow_tool_source_change=allow_tool_source_change)
+                  for a, b in zip(runs, runs[1:])]
+    warnings = [f"{version_name(a)} → {version_name(b)}: latest runs "
+                f"{a['summary']['run_id']} and {b['summary']['run_id']} "
+                "are not workload-compatible; performance assessment suppressed."
+                for a, b, ok in zip(runs, runs[1:], comparable) if not ok]
     if len(runs) == 2:
+        if not comparable[0]:
+            raise ValueError("Latest runs are not workload-compatible")
         return generate(runs[0], runs[1], repo, output)
     versions = [version_name(r) for r in runs]
     headers = [f"{v}" for v in versions]
@@ -124,7 +116,7 @@ def generate_range(runs: list[dict], repo: str, output: Path) -> None:
                "| --- | " + " | ".join(["---:"] * len(runs)) + " |"]
         trows = []
         for model in all_models:
-            cells = metric_cells(runs, model, metric, direction)
+            cells = metric_cells(runs, model, metric, direction, comparable)
             if all(value is None for value, _ in cells):
                 continue
             rendered = [("—" if value is None else format_metric(
@@ -144,7 +136,8 @@ def generate_range(runs: list[dict], repo: str, output: Path) -> None:
            "Legacy single runs have no standard deviation; mixed run counts are observational.", "",
            "Only successful benchmark metrics are displayed; FAIL and NOT TESTED are blank. "
            "Adjacent-release changes are evaluated only when both models passed. "
-           "Selected releases must pass recorded workload compatibility checks.", ""]
+           "Incompatible adjacent releases retain measured values but have no performance assessment.", ""]
+    md.extend(f"- **Warning:** {warning}" for warning in warnings)
     for before, after in zip(runs, runs[1:]):
         warning = tool_source_warning(before, after)
         if warning:
@@ -180,6 +173,8 @@ def generate_range(runs: list[dict], repo: str, output: Path) -> None:
             '<span style="color:#b42318">red = regressed</span>; '
             'uncolored = neutral or not comparable. Changes use a 3% threshold relative '
             'to the immediately preceding release.</p>']
+    html.extend(f"<p><strong>Warning:</strong> {escape(warning)}</p>"
+                for warning in warnings)
     for label, rows in tables:
         values = [[(model, "neutral")] + [(value, color)
                                              for value, color in cells] for model, cells in rows]
@@ -193,6 +188,11 @@ def generate_range(runs: list[dict], repo: str, output: Path) -> None:
     # The range-specific HTML email is retained below.
     notice = make_notification(runs[0]["summary"], runs[-1]["summary"], repo,
                                runs[0]["url"], runs[-1]["url"])
+    if not compatible(runs[0], runs[-1],
+                      allow_tool_source_change=allow_tool_source_change):
+        for metric in notice["performance"].values():
+            metric["rows"] = []
+        notice["notice"] = "Endpoint performance assessment suppressed: incompatible workloads."
     notice.update({
         "report_type": "major", "comparison_mode": "range",
         "title": title,
@@ -225,7 +225,8 @@ def main():
     runs = choose_runs(candidates_from_github(args.repo, args.scan_limit),
                        args.start_version, args.end_version,
                        allow_tool_source_change=args.allow_tool_source_change)
-    generate_range(runs, args.repo, args.output_dir)
+    generate_range(runs, args.repo, args.output_dir,
+                   allow_tool_source_change=args.allow_tool_source_change)
     from major_history import annotate_report
     annotate_report(args.output_dir, runs)
     print("Major release range:", " → ".join(version_name(r) for r in runs))

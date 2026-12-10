@@ -172,38 +172,40 @@ def compatible(first: dict, second: dict, *, allow_tool_source_change: bool = Fa
     return common_workloads_match(first, second)
 
 
-def select_pair(candidates: list[dict], *, allow_tool_source_change: bool = False) -> tuple[dict, dict]:
-    """Use newest eligible highest release and newest compatible lower run.
+def latest_by_release(candidates: list[dict]) -> dict:
+    """Choose the latest eligible run/attempt independently of report range."""
+    def order(run):
+        match = re.fullmatch(r"major-(\d+)(?:-attempt-(\d+))?",
+                             str(run["summary"].get("run_id", "")))
+        if not match:
+            raise ValueError(f"Unrecognized major run ID: {run['summary'].get('run_id')}")
+        return int(match[1]), int(match[2] or 0)
 
-    GitHub artifacts are supplied newest first. Preserve ALL eligible attempts
-    per release so an incompatible recent baseline does not hide an earlier
-    compatible attempt. A complete run with model-level failures is eligible.
-    """
-    by_release = {}
+    selected = {}
     for run in candidates:
-        if eligible(run["metadata"]) and complete(run["summary"]):
-            by_release.setdefault(release(run["metadata"]["version"]), []).append(run)
-
-    if not by_release:
-        raise ValueError("No eligible full-catalog major validation runs")
-
-    candidate_version = max(by_release)
-    candidate = by_release[candidate_version][0]
-
-    for baseline_version in sorted(by_release, reverse=True):
-        if baseline_version >= candidate_version:
+        if not eligible(run["metadata"]) or not complete(run["summary"]):
             continue
-        for baseline in by_release[baseline_version]:
-            if compatible(baseline, candidate,
-                          allow_tool_source_change=allow_tool_source_change):
-                return baseline, candidate
-            print(f"Skipping baseline {baseline['summary'].get('run_id')}: "
-                  "incompatible benchmark policy or model catalog")
+        version = release(run["metadata"]["version"])
+        if version not in selected or order(run) > order(selected[version]):
+            selected[version] = run
+    return selected
 
-    raise ValueError("No compatible lower-release run with compatible workload "
-                     "settings for newest eligible "
-                     f"vLLM release {candidate['metadata']['version']}; "
-                     "check workload and warmup settings.")
+
+def select_pair(candidates: list[dict], *, allow_tool_source_change: bool = False) -> tuple[dict, dict]:
+    """Use the same latest eligible runs as an explicit release range."""
+    by_release = latest_by_release(candidates)
+    versions = sorted(by_release)
+    if len(versions) < 2:
+        raise ValueError("No compatible lower-release run with compatible workload: "
+                         "at least two eligible releases are required")
+    baseline, candidate = (by_release[v] for v in versions[-2:])
+    if not compatible(baseline, candidate,
+                      allow_tool_source_change=allow_tool_source_change):
+        raise ValueError("No compatible lower-release run with compatible workload: "
+                         f"latest runs {baseline['summary']['run_id']} and "
+                         f"{candidate['summary']['run_id']} are incompatible; "
+                         "older runs will not be substituted")
+    return baseline, candidate
 
 
 def candidates_from_artifacts(repo: str, limit: int) -> list[dict]:
