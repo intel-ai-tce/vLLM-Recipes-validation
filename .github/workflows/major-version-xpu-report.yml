@@ -1,0 +1,81 @@
+name: Major Version Intel XPU Comparison Report
+
+on:
+  workflow_run:
+    workflows: [Major Version Intel XPU Recipe Validation]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      hardware:
+        description: Hardware ID
+        default: arc_pro_b70
+        type: string
+      runner_tag:
+        description: Runner configuration (auto uses the actual validation runner)
+        type: choice
+        options: [auto, 1c, 3c, 4c]
+        default: auto
+      mode:
+        description: Report mode
+        type: choice
+        options: [auto, baseline, comparison]
+        default: auto
+      latest_run_id:
+        description: Major validation GitHub Actions run ID (optional)
+        type: string
+      baseline_run_id:
+        description: Reference major validation GitHub Actions run ID (optional)
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: xpu-major-report-${{ github.event.workflow_run.id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success' ||
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: [self-hosted, linux, x64, xeon4, recipe-validation]
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      HARDWARE: ${{ inputs.hardware || '' }}
+      RUNNER_TAG: ${{ inputs.runner_tag != 'auto' && inputs.runner_tag || '' }}
+      MODE: ${{ inputs.mode || 'auto' }}
+      LATEST_RUN_ID: ${{ github.event.workflow_run.id || inputs.latest_run_id || '' }}
+      BASELINE_RUN_ID: ${{ inputs.baseline_run_id || '' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Generate major XPU report
+        run: |
+          python3 scripts/report_major_xpu.py \
+            --output "$RUNNER_TEMP/xpu-major-report.md" \
+            --notification "$RUNNER_TEMP/xpu-major-notification.json"
+          cat "$RUNNER_TEMP/xpu-major-report.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload report
+        uses: actions/upload-artifact@v4
+        with:
+          name: xpu-major-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/xpu-major-report.md
+            ${{ runner.temp }}/xpu-major-notification.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Send report notification
+        if: vars.MAJOR_XPU_REPORT_EMAIL_ENABLED == 'true'
+        env:
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+        run: |
+          python3 scripts/send_teams_report.py \
+            --notification "$RUNNER_TEMP/xpu-major-notification.json"
