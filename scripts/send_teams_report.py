@@ -203,7 +203,7 @@ def build_payloads(n: dict) -> list[dict]:
                 "wrap": True,
             }]
         overview.update({
-            "report_type": "xpu_weekly",
+            "report_type": n["report_type"],
             "comparison_mode": n.get("comparison_mode", ""),
             "hardware": n.get("hardware", ""),
             "runner_tag": n.get("runner_tag", ""),
