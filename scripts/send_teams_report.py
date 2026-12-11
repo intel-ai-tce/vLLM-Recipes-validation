@@ -178,7 +178,7 @@ def build_email_html(n: dict) -> str:
 
 def build_payloads(n: dict) -> list[dict]:
     """One Teams overview post, carrying full HTML for the email branch."""
-    if n.get("report_type") == "xpu_weekly":
+    if n.get("report_type") in ("xpu_weekly", "xpu_major"):
         # Preserve the Teams trigger marker and Date fact position used by
         # the existing Power Automate weekly email action.
         for field in ("email_subject", "email_html"):
@@ -187,6 +187,11 @@ def build_payloads(n: dict) -> list[dict]:
         overview = build_payload(n)
         card = overview["attachments"][0]["content"]
         card["body"][0]["text"] = n["email_subject"]
+        if n.get("report_type") == "xpu_major":
+            card["body"][1]["text"] = "Major version XPU validation report generated"
+            card["body"][5]["text"] = (
+                "Full per-model throughput, P99 TTFT and P99 TPOT results "
+                "are in the email report.")
         card["body"][2]["facts"].insert(4, {
             "title": "Skipped", "value": str(n.get("skipped", 0)),
         })
