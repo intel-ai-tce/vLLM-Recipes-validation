@@ -2,13 +2,23 @@ name: Test Xeon Runner
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Xeon runner label
+        type: choice
+        required: true
+        default: xeon7
+        options:
+          - xeon7
+          - xeon6
+          - xeon4
 
 jobs:
   test-runner:
     runs-on:
       - self-hosted
       - linux
-      - xeon
+      - ${{ inputs.runner }}
       - recipe-validation
 
     steps:
