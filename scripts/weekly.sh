@@ -69,7 +69,7 @@ Path(out).write_text(json.dumps({
 PYMETA
 
 python3 "$ROOT/scripts/discover_hardware_models.py" \
-  --hardware "$HARDWARE" \
+  --hardware "$RECIPE_HARDWARE" \
   --base-url "$RECIPES_BASE_URL" \
   --output "$RESULT_ROOT/discovery.json"
 
@@ -103,6 +103,7 @@ python3 "$ROOT/scripts/run_all.py" \
   --work-root "$WORK_ROOT/models" \
   --result-root "$RESULT_ROOT/models" \
   --hardware "$HARDWARE" \
+  --recipe-hardware "$RECIPE_HARDWARE" \
   --input-len "$BENCH_INPUT_LEN" \
   --output-len "$BENCH_OUTPUT_LEN" \
   --num-prompts "$BENCH_NUM_PROMPTS" \
@@ -140,6 +141,7 @@ cp "$RESULT_ROOT/models/weekly-summary.html" "$RESULT_ROOT/weekly-summary.html"
 
 python3 - "$RESULT_ROOT/run-metadata.json" "$RUN_DATE" "$RUN_ID" "$RESULT_ROOT/recipe-tools.json" <<'PY'
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -149,6 +151,8 @@ Path(out).write_text(
         {
             "run_date": run_date,
             "run_id": run_id,
+            "hardware": os.environ.get("HARDWARE", "xeon6"),
+            "recipe_hardware": os.environ.get("RECIPE_HARDWARE", "xeon6"),
             "history_path": f"history/{run_date}/{run_id}",
             "recipe_tools": json.loads(Path(tools_metadata).read_text()),
         },

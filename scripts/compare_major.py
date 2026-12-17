@@ -208,9 +208,11 @@ def select_pair(candidates: list[dict], *, allow_tool_source_change: bool = Fals
     return baseline, candidate
 
 
-def candidates_from_artifacts(repo: str, limit: int) -> list[dict]:
-    """Use actual run artifacts, never guess pinned version from run number."""
-    api = f"repos/{repo}/actions/workflows/major-version-xeon6.yml/runs?status=completed&per_page=100"
+def candidates_from_artifacts(repo: str, limit: int, hardware_id: str = "xeon6",
+                              recipe_hardware: str = "xeon6") -> list[dict]:
+    """Use actual run artifacts scoped to the physical validation hardware."""
+    api = (f"repos/{repo}/actions/workflows/major-version-{hardware_id}.yml/"
+           "runs?status=completed&per_page=100")
     # --paginate emits one JSON object per page; --jq flattens consistently.
     records = gh("api", "--paginate", api, "--jq",
                  '.workflow_runs[] | select(.event == "workflow_dispatch" and .head_branch == "main") | [.id,.run_number,.run_attempt,.html_url] | @tsv')
@@ -220,7 +222,7 @@ def candidates_from_artifacts(repo: str, limit: int) -> list[dict]:
         if len(parts) != 4:
             continue
         run_id, run_number, attempt, url = parts
-        artifact = f"xeon6-major-{run_number}-{attempt}"
+        artifact = f"{hardware_id}-major-{run_number}-{attempt}"
         with tempfile.TemporaryDirectory(prefix="major-report-") as directory:
             try:
                 subprocess.run(["gh", "run", "download", run_id, "--repo", repo,
@@ -254,6 +256,17 @@ def candidates_from_artifacts(repo: str, limit: int) -> list[dict]:
                 if meta is not None:
                     meta["bench_num_warmups"] = warmups.pop()
                 discovery = json.loads(discovery_file.read_text()) if discovery_file else None
+                if (summary.get("hardware") != hardware_id
+                        or (discovery is not None and
+                            discovery.get("hardware") != recipe_hardware)
+                        or any(m.get("hardware") != hardware_id
+                               for m in summary.get("models", []))
+                        or (hardware_id != "xeon6" and
+                            (meta or {}).get("hardware") != hardware_id)
+                        or (hardware_id != "xeon6" and
+                            (meta or {}).get("recipe_hardware") != recipe_hardware)):
+                    print(f"Skipping run #{run_number}: hardware identity mismatch")
+                    continue
                 if not meta or not eligible(meta):
                     print(f"Skipping run #{run_number}: ineligible/missing metadata")
                     continue
@@ -275,17 +288,18 @@ def candidates_from_artifacts(repo: str, limit: int) -> list[dict]:
     return found
 
 
-def candidates_from_github(repo: str, limit: int) -> list[dict]:
-    """Combine recent Actions artifacts and permanent validation branches."""
+def candidates_from_github(repo: str, limit: int, hardware_id: str = "xeon6",
+                           recipe_hardware: str = "xeon6") -> list[dict]:
+    """Combine artifacts and physical-hardware-scoped validation branches."""
     from major_history import candidates_from_branches, merge_candidates
 
     try:
-        artifacts = candidates_from_artifacts(repo, limit)
+        artifacts = candidates_from_artifacts(repo, limit, hardware_id, recipe_hardware)
     except subprocess.CalledProcessError as exc:
         print(f"Actions candidate discovery failed: {exc}")
         artifacts = []
     try:
-        branches = candidates_from_branches(repo, artifacts)
+        branches = candidates_from_branches(repo, artifacts, hardware_id, recipe_hardware)
     except (subprocess.CalledProcessError, ValueError) as exc:
         print(f"Branch candidate discovery failed: {exc}")
         branches = []
@@ -322,21 +336,24 @@ def comparison_coverage(baseline: dict, candidate: dict) -> str:
             f"removed: {len(old.keys() - new.keys())}.")
 
 
-def generate(baseline: dict, candidate: dict, repo: str, output: Path) -> None:
+def generate(baseline: dict, candidate: dict, repo: str, output: Path,
+             hardware_id: str = "xeon6", recipe_hardware: str = "xeon6") -> None:
     bv = "v" + ".".join(map(str, release(baseline["metadata"]["version"])))
     cv = "v" + ".".join(map(str, release(candidate["metadata"]["version"])))
     old, new = baseline["summary"], candidate["summary"]
     document = compare(old, new, baseline["url"], candidate["url"])
+    label = hardware_id.replace("xeon", "Xeon ")
     document = (document.replace("# Xeon 6 — Weekly Recipe Validation Comparison",
-                                 f"# Xeon 6 — Major Release Comparison: {bv} → {cv}")
+                                 f"# {label} — Major Release Comparison: {bv} → {cv}")
                 .replace("**Previous:**", f"**Baseline ({bv}):**")
                 .replace("**Latest:**", f"**Candidate ({cv}):**")
                 .replace("| Previous | Latest |", "| Baseline | Candidate |")
                 .replace("| Model | Previous | Latest |", "| Model | Baseline | Candidate |")
                 .replace("Not tested in latest", "Not tested in candidate"))
-    recipes_url = "https://recipes.vllm.ai/browse?panel=open&hw=xeon6"
-    scope = (f"Xeon 6 [vLLM Recipes]({recipes_url}) validation on "
-             f"vLLM releases **{bv}** and **{cv}**.")
+    recipes_url = ("https://recipes.vllm.ai/browse?panel=open&hw="
+                   f"{recipe_hardware}")
+    scope = (f"{label} using {recipe_hardware} [vLLM Recipes]({recipes_url}) "
+              f"validation on vLLM releases **{bv}** and **{cv}**.")
     # Keep this sentence directly below the Markdown report heading.
     document = document.replace("\n", "\n\n" + scope + "\n", 1)
     coverage = comparison_coverage(baseline, candidate)
@@ -402,13 +419,15 @@ def generate(baseline: dict, candidate: dict, repo: str, output: Path) -> None:
     identifier = f"{cv}-vs-{bv}-{candidate['run_id']}-{baseline['run_id']}"
     identifier = re.sub(r"[^A-Za-z0-9_.-]", "_", identifier)
     base = f"https://github.com/{repo}"
+    report_dir = "major" if hardware_id == "xeon6" else f"major/{hardware_id}"
     notification.update({
+        "hardware": hardware_id, "recipe_hardware": recipe_hardware,
         "report_type": "major", "baseline_version": bv, "candidate_version": cv,
-        "title": f"Xeon 6 vLLM major validation: {bv} → {cv}",
+        "title": f"{label} vLLM major validation: {bv} → {cv}",
         "report_id": identifier,
-        "report_url": f"{base}/blob/report/major/latest.md",
-        "report_history_url": f"{base}/tree/report/major/history",
-        "exact_report_url": f"{base}/blob/report/major/history/{identifier}.md",
+        "report_url": f"{base}/blob/report/{report_dir}/latest.md",
+        "report_history_url": f"{base}/tree/report/{report_dir}/history",
+        "exact_report_url": f"{base}/blob/report/{report_dir}/history/{identifier}.md",
         "baseline_run_url": baseline["url"], "candidate_run_url": candidate["url"],
     })
     # Use a major-release-specific email overview. The weekly formatter's
@@ -450,7 +469,7 @@ def generate(baseline: dict, candidate: dict, repo: str, output: Path) -> None:
     ) if transitions else "<p>No status transitions.</p>"
     summary_html = email_table(
         ["Measure", f"Baseline ({bv})", f"Candidate ({cv})", "Delta"], overview_rows)
-    scope_html = ('<p><strong>Validation scope:</strong> Xeon 6 '
+    scope_html = (f'<p><strong>Validation scope:</strong> {html_lib.escape(label)} using {html_lib.escape(recipe_hardware)} recipes. '
                   f'<a href="{html_lib.escape(recipes_url, quote=True)}">vLLM Recipes</a> '
                   f'validated on vLLM releases <strong>{html_lib.escape(bv)}</strong> '
                   f'and <strong>{html_lib.escape(cv)}</strong>.</p>')
@@ -544,6 +563,8 @@ def main() -> None:
     parser.add_argument("--repo", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--scan-limit", type=int, default=60)
+    parser.add_argument("--hardware", choices=("xeon6", "xeon7"), default="xeon6")
+    parser.add_argument("--recipe-hardware", default="xeon6")
     parser.add_argument("--allow-tool-source-change", action="store_true",
                         help="Opt in to cross-source comparison when recorded per-model "
                              "benchmark workloads and profiles match. Tool code equivalence "
@@ -551,9 +572,11 @@ def main() -> None:
     args = parser.parse_args()
     if args.scan_limit < 2:
         parser.error("scan-limit must be at least 2")
-    pair = select_pair(candidates_from_github(args.repo, args.scan_limit),
-                       allow_tool_source_change=args.allow_tool_source_change)
-    generate(*pair, repo=args.repo, output=args.output_dir)
+    pair = select_pair(candidates_from_github(
+        args.repo, args.scan_limit, args.hardware, args.recipe_hardware),
+        allow_tool_source_change=args.allow_tool_source_change)
+    generate(*pair, repo=args.repo, output=args.output_dir,
+             hardware_id=args.hardware, recipe_hardware=args.recipe_hardware)
     from major_history import annotate_report
     annotate_report(args.output_dir, pair)
     print("Major comparison:", pair[0]["metadata"]["version"], "→",

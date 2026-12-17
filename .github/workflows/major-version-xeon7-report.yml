@@ -1,0 +1,93 @@
+name: Major Version Xeon 7 Comparison Report
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_version:
+        description: Optional first release; empty compares latest two
+        required: false
+        type: string
+        default: ''
+      end_version:
+        description: Optional last release; empty uses latest
+        required: false
+        type: string
+        default: ''
+  workflow_run:
+    workflows: [Major Version Xeon 7 Recipe Validation]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: xeon7-report-publication
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: [self-hosted, linux, x64, xeon4, recipe-validation]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Compare Xeon 7 major releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          START_VERSION: ${{ inputs.start_version || '' }}
+          END_VERSION: ${{ inputs.end_version || '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p 'test_compare_major*.py' -v
+          common=(--repo "$GH_REPO" --output-dir "$RUNNER_TEMP/xeon7-major-report" \
+                  --hardware xeon7 --recipe-hardware xeon6 --allow-tool-source-change)
+          if [[ -z "$START_VERSION" && -z "$END_VERSION" ]]; then
+            python3 scripts/compare_major.py "${common[@]}"
+          else
+            [[ -z "$START_VERSION" ]] || common+=(--start-version "$START_VERSION")
+            [[ -z "$END_VERSION" ]] || common+=(--end-version "$END_VERSION")
+            python3 scripts/compare_major_range.py "${common[@]}"
+          fi
+          cat "$RUNNER_TEMP/xeon7-major-report/latest.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: xeon7-major-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/xeon7-major-report/
+          retention-days: 90
+
+      - name: Publish report under major/xeon7
+        shell: bash
+        run: |
+          set -euo pipefail
+          worktree="$(mktemp -d)"
+          trap 'git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$worktree"' EXIT
+          git fetch origin report || true
+          if git show-ref --verify --quiet refs/remotes/origin/report; then
+            git worktree add --detach "$worktree" origin/report
+          else
+            git worktree add --detach "$worktree" HEAD
+            git -C "$worktree" checkout --orphan report
+            git -C "$worktree" rm -rf . >/dev/null 2>&1 || true
+          fi
+          source="$RUNNER_TEMP/xeon7-major-report"
+          target="$worktree/major/xeon7"
+          mkdir -p "$target/history"
+          name="$(cat "$source/filename.txt")"
+          [[ "$name" = *.md && "$name" != */* && "$name" != *..* ]] || exit 2
+          cp "$source/latest.md" "$target/latest.md"
+          cp "$source/latest.md" "$target/history/$name"
+          git -C "$worktree" add major/xeon7
+          if git -C "$worktree" diff --cached --quiet; then
+            echo 'Xeon 7 report unchanged'
+            exit 0
+          fi
+          git -C "$worktree" -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'docs: update Xeon 7 major release comparison'
+          git -C "$worktree" push origin HEAD:report

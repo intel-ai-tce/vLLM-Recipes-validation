@@ -291,6 +291,7 @@ def main() -> int:
     ap.add_argument("--work-root", required=True)
     ap.add_argument("--result-root", required=True)
     ap.add_argument("--hardware", default="xeon6")
+    ap.add_argument("--recipe-hardware", default=None)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--server-timeout", type=int, default=3600)
@@ -303,6 +304,7 @@ def main() -> int:
     ap.add_argument("--max-concurrency", type=int, default=1)
     ap.add_argument("--request-rate", default="inf")
     args = ap.parse_args()
+    args.recipe_hardware = args.recipe_hardware or args.hardware
     if args.benchmark_runs < 1:
         ap.error("--benchmark-runs must be positive")
 
@@ -323,6 +325,7 @@ def main() -> int:
     result = {
         "model": args.model,
         "hardware": args.hardware,
+        "recipe_hardware": args.recipe_hardware,
         "started_at": utc_now(),
         "recipe_url": args.recipe_url,
         "recipes_base_url": args.recipes_base_url,
@@ -428,18 +431,18 @@ def main() -> int:
     # Same container / same converter run: Recipes checks feasibility before
     # serve_with_recipe.sh starts vLLM. No CI-side TP/PP/DP parser is needed.
     validation_status_path = work / "recipe-validation-status.json"
-    if args.hardware != "xeon6" and recipes_dir is not None:
+    if args.recipe_hardware != "xeon6" and recipes_dir is not None:
         docker_cmd.extend([
             "-e", "RECIPE_VALIDATION_RESULT_OUT=/validation/recipe-validation-status.json"
         ])
-    if args.hardware == "arc_pro_b70" and os.environ.get(
+    if args.recipe_hardware == "arc_pro_b70" and os.environ.get(
         "RECIPE_AUTO_FIT_XPU_PARALLELISM", "false"
     ).lower() in ("true", "1"):
         docker_cmd.extend(["-e", "RECIPE_AUTO_FIT_XPU_PARALLELISM=true"])
         result["runtime"]["auto_fit_xpu_parallelism"] = True
 
     # Intel XPU needs DRM render nodes exposed inside the vLLM container.
-    if args.hardware != "xeon6":
+    if args.recipe_hardware != "xeon6":
         drm = Path("/dev/dri")
         if not drm.is_dir() or not list(drm.glob("renderD*")):
             result["stages"]["container_start"] = "FAIL"
@@ -500,7 +503,7 @@ def main() -> int:
             "--model",
             args.model,
             "--hardware",
-            args.hardware,
+            args.recipe_hardware,
         ]
     )
 

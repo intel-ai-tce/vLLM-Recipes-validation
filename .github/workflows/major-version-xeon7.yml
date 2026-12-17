@@ -1,0 +1,244 @@
+name: Major Version Xeon 7 Recipe Validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Xeon 7 runner location
+        type: choice
+        required: true
+        default: local
+        options: [local, aws]
+      vllm_version:
+        description: Pinned vLLM release (v0.35.0 or 0.35.0)
+        required: true
+        default: v0.35.0
+      vllm_image:
+        description: Optional pinned CPU image override
+        required: false
+        default: ''
+      benchmark_runs:
+        description: Measured repetitions per model
+        type: number
+        required: true
+        default: 3
+      model:
+        description: Exact model ID; blank validates all Xeon 6 recipes on Xeon 7
+        required: false
+        default: ''
+      recipe_api_base:
+        description: Recipes API URL
+        required: false
+        default: https://recipes.vllm.ai
+      vllm_env_vars:
+        description: Optional non-secret KEY=VALUE container overrides
+        required: false
+        default: ''
+      recipe_tools_repo:
+        description: Optional vLLM checkout with recipe tools
+        required: false
+        default: ''
+      recipe_tools_ref:
+        description: Recipe tools ref
+        required: false
+        default: main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: major-version-xeon7-${{ inputs.vllm_version }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on:
+      - self-hosted
+      - linux
+      - x64
+      - xeon7
+      - recipe-validation
+      - ${{ inputs.runner == 'aws' && 'aws' || 'local' }}
+    timeout-minutes: 10080
+    env:
+      HARDWARE: xeon7
+      RECIPE_HARDWARE: xeon6
+      HF_HOME: ${{ vars.HF_HOME }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      RECIPE_TOOLS_REPO: ${{ inputs.recipe_tools_repo }}
+      RECIPE_TOOLS_REF: ${{ inputs.recipe_tools_ref || 'main' }}
+      RECIPES_BASE_URL: ${{ inputs.recipe_api_base || 'https://recipes.vllm.ai' }}
+      VLLM_TEST_ENV_VARS: ${{ inputs.vllm_env_vars || '' }}
+      TEST_MODEL: ${{ inputs.model }}
+      BENCH_NUM_PROMPTS: '100'
+      BENCH_NUM_RUNS: ${{ inputs.benchmark_runs }}
+      SERVER_START_TIMEOUT_SEC: '7200'
+      VLLM_ENGINE_READY_TIMEOUT_S: '1800'
+      BENCH_TIMEOUT_SEC: '7200'
+      VALIDATION_RUN_ID: major-${{ github.run_number }}-attempt-${{ github.run_attempt }}
+      REQUESTED_VERSION: ${{ inputs.vllm_version }}
+      REQUESTED_IMAGE: ${{ inputs.vllm_image }}
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Resolve pinned release and set isolated paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="v${REQUESTED_VERSION#v}"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
+          [[ "$BENCH_NUM_RUNS" =~ ^[1-9][0-9]*$ ]] || exit 2
+          image="${REQUESTED_IMAGE:-vllm/vllm-openai-cpu:${version}-x86_64}"
+          [[ -n "$image" && "$image" != *$'\n'* ]] || exit 2
+          scratch="$RUNNER_TEMP/xeon7-major-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$scratch/work" "$scratch/results"
+          {
+            echo "VLLM_IMAGE=$image"
+            echo "VALIDATED_BRANCH=validated-xeon7-${version}"
+            echo "WORK_ROOT=$scratch/work"
+            echo "RESULT_ROOT=$scratch/results"
+          } >> "$GITHUB_ENV"
+          {
+            echo "### Xeon 7 validation — Xeon 6 Recipes"
+            echo "Pinned release: \`$version\`"
+            echo "Image: \`$image\`"
+            echo "Published catalog: \`validated-xeon7-${version}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          lscpu | grep -E 'Model name:|Socket\(s\):|NUMA node\(s\):' || true
+
+      - name: Verify Hugging Face cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "${HF_TOKEN:-}" ]] || { echo '::error::HF_TOKEN missing'; exit 2; }
+          cache="${HF_HOME:-$HOME/.cache/huggingface}"
+          [[ "$cache" = /* ]] || { echo '::error::HF_HOME must be absolute'; exit 2; }
+          mkdir -p "$cache"
+          cache="$(readlink -f "$cache")"
+          probe="$(mktemp "$cache/.major-write-XXXXXX")"
+          rm -f "$probe"
+          echo "HF_HOME=$cache" >> "$GITHUB_ENV"
+          df -h "$cache"
+
+      - name: Restore Xeon 7 known-good catalog
+        run: ./scripts/hydrate_validated.sh
+
+      - name: Run pinned release on Xeon 7 with Xeon 6 recipes
+        id: test
+        continue-on-error: true
+        run: ./scripts/weekly.sh
+
+      - name: Restore scratch ownership
+        if: always() && env.VLLM_IMAGE != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          if docker image inspect "$VLLM_IMAGE" >/dev/null 2>&1; then
+            for dir in "$WORK_ROOT" "$RESULT_ROOT"; do
+              [[ -d "$dir" ]] || continue
+              docker run --rm --user 0:0 --entrypoint /bin/sh \
+                -v "$dir:/repair" "$VLLM_IMAGE" \
+                -c 'chown -R "$1:$2" /repair' _ "$(id -u)" "$(id -g)"
+            done
+          fi
+
+      - name: Write validation metadata and job summary
+        if: always() && env.RESULT_ROOT != ''
+        shell: bash
+        env:
+          MAJOR_RUNNER: ${{ inputs.runner }}
+          MAJOR_MODEL: ${{ inputs.model }}
+          MAJOR_IMAGE_OVERRIDE: ${{ inputs.vllm_image }}
+          MAJOR_VLLM_ENVS: ${{ inputs.vllm_env_vars }}
+        run: |
+          python3 - <<'PY'
+          import json, os, shutil
+          from pathlib import Path
+          from scripts.benchmark_statistics import format_metric
+          root = Path(os.environ['RESULT_ROOT'])
+          root.mkdir(parents=True, exist_ok=True)
+          metadata = {
+              'version': os.environ.get('REQUESTED_VERSION', ''),
+              'hardware': 'xeon7',
+              'recipe_hardware': 'xeon6',
+              'runner': os.environ.get('MAJOR_RUNNER', ''),
+              'model': os.environ.get('MAJOR_MODEL', ''),
+              'image_override': os.environ.get('MAJOR_IMAGE_OVERRIDE', ''),
+              'recipe_api_base': os.environ.get('RECIPES_BASE_URL', ''),
+              'vllm_env_vars': os.environ.get('MAJOR_VLLM_ENVS', ''),
+              'recipe_tools_repo': os.environ.get('RECIPE_TOOLS_REPO', ''),
+              'recipe_tools_ref': os.environ.get('RECIPE_TOOLS_REF', ''),
+              'bench_num_prompts': os.environ.get('BENCH_NUM_PROMPTS', ''),
+              'bench_num_runs': os.environ.get('BENCH_NUM_RUNS', ''),
+          }
+          (root / 'major-run-metadata.json').write_text(
+              json.dumps(metadata, indent=2) + '\n')
+          report = root / 'weekly-summary.json'
+          summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
+          if report.is_file():
+              data = json.loads(report.read_text())
+              with summary.open('a') as out:
+                  out.write('\n## Xeon 7 major results (Xeon 6 recipes)\n\n')
+                  out.write('| Tested | Passed | Failed | Skipped |\n')
+                  out.write('| ---: | ---: | ---: | ---: |\n')
+                  out.write('| ' + ' | '.join(str(data.get(k, 0)) for k in
+                            ('tested', 'passed', 'failed', 'skipped')) + ' |\n\n')
+                  out.write('| Model | Status | P99 TTFT ms | P99 TPOT ms | Output tok/s |\n')
+                  out.write('| --- | --- | ---: | ---: | ---: |\n')
+                  for item in data.get('models', []):
+                      values = [item.get('model'), item.get('status'),
+                                *[format_metric(item, k) for k in
+                                  ('p99_ttft_ms', 'p99_tpot_ms', 'output_throughput')]]
+                      out.write('| ' + ' | '.join(str(v).replace('|', '/') for v in values) + ' |\n')
+          else:
+              with summary.open('a') as out:
+                  out.write('\nNo summary produced; see workflow logs.\n')
+          (root / 'job-summary.md').write_text(summary.read_text())
+          record = root / 'run-metadata.json'
+          if record.is_file():
+              path = Path(json.loads(record.read_text())['history_path'])
+              if (len(path.parts) != 3 or path.parts[0] != 'history'
+                      or '..' in path.parts or
+                      path.name != os.environ['VALIDATION_RUN_ID'] or
+                      not path.is_dir()):
+                  raise SystemExit('Invalid run history path')
+              for name in ('major-run-metadata.json', 'run-metadata.json', 'job-summary.md'):
+                  source = root / name
+                  if source.is_file():
+                      shutil.copy2(source, path / name)
+          PY
+
+      - name: Upload major validation results
+        if: always() && env.RESULT_ROOT != ''
+        uses: actions/upload-artifact@v5
+        with:
+          name: xeon7-major-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.RESULT_ROOT }}/
+            history/**/${{ env.VALIDATION_RUN_ID }}/
+          retention-days: 90
+
+      - name: Upload validated bundles
+        if: always() && steps.test.outcome != 'skipped'
+        uses: actions/upload-artifact@v5
+        with:
+          name: xeon7-major-validated-${{ github.run_number }}-${{ github.run_attempt }}
+          path: validated/
+          retention-days: 90
+
+      - name: Publish pinned Xeon 7 catalog
+        if: always() && steps.test.outcome != 'skipped'
+        run: ./scripts/publish_validated.sh
+
+      - name: Cleanup scratch
+        if: always() && env.RESULT_ROOT != ''
+        shell: bash
+        run: |
+          rm -rf -- "$WORK_ROOT" "$RESULT_ROOT" || true
+          docker container prune -f || true
+          docker image prune -f || true
+
+      - name: Fail job if model validation failed
+        if: steps.test.outcome == 'failure'
+        run: exit 1

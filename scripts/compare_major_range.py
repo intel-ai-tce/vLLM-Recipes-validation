@@ -83,7 +83,8 @@ def metric_cells(runs: list[dict], model: str, metric: str, direction: int,
 
 
 def generate_range(runs: list[dict], repo: str, output: Path, *,
-                   allow_tool_source_change: bool = False) -> None:
+                   allow_tool_source_change: bool = False,
+                   hardware_id: str = "xeon6", recipe_hardware: str = "xeon6") -> None:
     comparable = [compatible(a, b, allow_tool_source_change=allow_tool_source_change)
                   for a, b in zip(runs, runs[1:])]
     warnings = [f"{version_name(a)} → {version_name(b)}: latest runs "
@@ -93,11 +94,15 @@ def generate_range(runs: list[dict], repo: str, output: Path, *,
     if len(runs) == 2:
         if not comparable[0]:
             raise ValueError("Latest runs are not workload-compatible")
-        return generate(runs[0], runs[1], repo, output)
+        return generate(runs[0], runs[1], repo, output,
+                        hardware_id=hardware_id, recipe_hardware=recipe_hardware)
     versions = [version_name(r) for r in runs]
     headers = [f"{v}" for v in versions]
-    title = f"Xeon 6 vLLM major validation: {versions[0]} → {versions[-1]}"
-    md = [f"# {title}", "", f"Validation scope: Xeon 6 [vLLM Recipes]({RECIPES_URL}) "
+    label = hardware_id.replace("xeon", "Xeon ")
+    recipes_url = ("https://recipes.vllm.ai/browse?panel=open&hw="
+                   f"{recipe_hardware}")
+    title = f"{label} vLLM major validation: {versions[0]} → {versions[-1]}"
+    md = [f"# {title}", "", f"Validation scope: {label} using {recipe_hardware} [vLLM Recipes]({recipes_url}) "
           f"validated on vLLM releases **{versions[0]}** through **{versions[-1]}**.", "",
           "## Release comparison summary", "",
           "| Measure | " + " | ".join(headers) + " |",
@@ -165,7 +170,8 @@ def generate_range(runs: list[dict], repo: str, output: Path, *,
                     for name, key in (("Tested", "tested"), ("Passed", "passed"), ("Failed", "failed"))]
     html = [f'<html><body style="font-family:Arial,sans-serif;color:#202124">',
             f'<h2>{escape(title)}</h2>',
-            f'<p><b>Validation scope:</b> Xeon 6 <a href="{escape(RECIPES_URL, quote=True)}">vLLM Recipes</a> '
+            f'<p><b>Validation scope:</b> {escape(label)} using {escape(recipe_hardware)} '
+            f'<a href="{escape(recipes_url, quote=True)}">vLLM Recipes</a> '
             f'validated on vLLM releases {escape(versions[0])} through {escape(versions[-1])}.</p>',
             '<h3>Release comparison summary</h3>', table(["Measure", *headers], summary_rows),
             '<h3>Performance by release</h3>',
@@ -193,14 +199,16 @@ def generate_range(runs: list[dict], repo: str, output: Path, *,
         for metric in notice["performance"].values():
             metric["rows"] = []
         notice["notice"] = "Endpoint performance assessment suppressed: incompatible workloads."
+    report_dir = "major" if hardware_id == "xeon6" else f"major/{hardware_id}"
     notice.update({
+        "hardware": hardware_id, "recipe_hardware": recipe_hardware,
         "report_type": "major", "comparison_mode": "range",
         "title": title,
         "baseline_version": versions[0], "candidate_version": versions[-1],
         "releases": versions, "report_id": report_id,
-        "report_url": f"{base}/blob/report/major/latest.md",
-        "report_history_url": f"{base}/tree/report/major/history",
-        "exact_report_url": f"{base}/blob/report/major/history/{report_id}.md",
+        "report_url": f"{base}/blob/report/{report_dir}/latest.md",
+        "report_history_url": f"{base}/tree/report/{report_dir}/history",
+        "exact_report_url": f"{base}/blob/report/{report_dir}/history/{report_id}.md",
         "baseline_run_url": runs[0]["url"],
         "candidate_run_url": runs[-1]["url"],
         "email_html": apply_aptos("\n".join(html)),
@@ -216,17 +224,21 @@ def main():
     parser.add_argument("--repo", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--scan-limit", type=int, default=60)
+    parser.add_argument("--hardware", choices=("xeon6", "xeon7"), default="xeon6")
+    parser.add_argument("--recipe-hardware", default="xeon6")
     parser.add_argument("--start-version", default="")
     parser.add_argument("--end-version", default="")
     parser.add_argument("--allow-tool-source-change", action="store_true")
     args = parser.parse_args()
     if args.scan_limit < 2:
         parser.error("scan-limit must be at least 2")
-    runs = choose_runs(candidates_from_github(args.repo, args.scan_limit),
+    runs = choose_runs(candidates_from_github(
+        args.repo, args.scan_limit, args.hardware, args.recipe_hardware),
                        args.start_version, args.end_version,
                        allow_tool_source_change=args.allow_tool_source_change)
     generate_range(runs, args.repo, args.output_dir,
-                   allow_tool_source_change=args.allow_tool_source_change)
+                   allow_tool_source_change=args.allow_tool_source_change,
+                   hardware_id=args.hardware, recipe_hardware=args.recipe_hardware)
     from major_history import annotate_report
     annotate_report(args.output_dir, runs)
     print("Major release range:", " → ".join(version_name(r) for r in runs))

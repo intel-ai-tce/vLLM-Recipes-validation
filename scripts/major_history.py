@@ -8,10 +8,10 @@ import subprocess
 from urllib.parse import quote
 
 RUN = re.compile(r"major-(\d+)-attempt-(\d+)")
-BRANCH = re.compile(r"validated-xeon6-(v\d+\.\d+\.\d+)")
+# The branch selector is constructed from the requested physical hardware.
 
 
-def recover_metadata(summary, discovery, version):
+def recover_metadata(summary, discovery, version, hardware_id="xeon6"):
     """Infer observed settings, not missing workflow dispatch inputs."""
     from compare_major import complete
 
@@ -34,7 +34,7 @@ def recover_metadata(summary, discovery, version):
                 or runtime.get("image_id") != tools["image_id"]
                 or runtime.get("container_env_override_names") != []):
             raise ValueError("unverified image or container environment overrides")
-        if row.get("hardware") != "xeon6":
+        if row.get("hardware") != hardware_id:
             raise ValueError("unexpected hardware")
 
     def uniform(values, label):
@@ -77,7 +77,8 @@ def history_compatible(first, second, allow_tool_source_change=False):
     return common_workloads_match(first, second)
 
 
-def read_history(read, path, version, url):
+def read_history(read, path, version, url, hardware_id="xeon6",
+                 recipe_hardware="xeon6"):
     from compare_major import complete, eligible, hardware, release
 
     def load(name):
@@ -89,14 +90,26 @@ def read_history(read, path, version, url):
         raise ValueError("invalid summary or discovery JSON")
     if summary.get("run_id") != path.rsplit("/", 1)[-1] or summary.get("history_path") != path:
         raise ValueError("history identity mismatch")
+    if (summary.get("hardware", "xeon6") != hardware_id
+            or discovery.get("hardware", "xeon6") != recipe_hardware
+            or (hardware_id != "xeon6" and
+                discovery.get("hardware") != recipe_hardware)
+            or any(row.get("hardware") != hardware_id
+                   for row in summary.get("models", []))):
+        raise ValueError("history hardware identity mismatch")
     if not complete(summary, discovery):
         raise ValueError("incomplete history")
     try:
         meta = load("major-run-metadata.json")
     except FileNotFoundError:
-        meta = recover_metadata(summary, discovery, version)
+        if hardware_id != "xeon6":
+            raise ValueError("Xeon 7 history requires explicit major-run metadata")
+        meta = recover_metadata(summary, discovery, version, hardware_id)
     if (not isinstance(meta, dict) or not eligible(meta)
-            or release(meta["version"]) != release(version)):
+            or release(meta["version"]) != release(version)
+            or (hardware_id != "xeon6" and
+                (meta.get("hardware") != hardware_id or
+                 meta.get("recipe_hardware") != recipe_hardware))):
         raise ValueError("ineligible or mismatched release metadata")
     warmups = {str((r.get("workload") or {}).get("num_warmups", 0)) for r in summary["models"]}
     if len(warmups) != 1:
@@ -112,9 +125,12 @@ def read_history(read, path, version, url):
             "discovery_errors": discovery.get("discovery_errors") or []}
 
 
-def candidates_from_branches(repo, artifacts=()):
-    """Discover history independently of the Actions run retention window."""
+def candidates_from_branches(repo, artifacts=(), hardware_id="xeon6",
+                             recipe_hardware="xeon6"):
+    """Discover hardware-scoped history independently of Actions retention."""
     from compare_major import gh, release
+    branch_pattern = re.compile(
+        rf"validated-{re.escape(hardware_id)}-(v\d+\.\d+\.\d+)")
 
     known = {(release(r["metadata"]["version"]), r["summary"]["run_id"])
              for r in artifacts}
@@ -145,7 +161,7 @@ def candidates_from_branches(repo, artifacts=()):
         if len(parts) != 2:
             continue
         branch, sha = parts
-        match = BRANCH.fullmatch(branch)
+        match = branch_pattern.fullmatch(branch)
         if not match:
             continue
         try:
@@ -168,8 +184,10 @@ def candidates_from_branches(repo, artifacts=()):
                     continue
                 path = run["path"]
                 try:
-                    candidate = read_history(lambda p: read(p, sha), path, match[1],
-                                             f"https://github.com/{repo}/tree/{sha}/{quote(path)}")
+                    candidate = read_history(
+                        lambda p: read(p, sha), path, match[1],
+                        f"https://github.com/{repo}/tree/{sha}/{quote(path)}",
+                        hardware_id, recipe_hardware)
                     found.append(candidate)
                 except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                     print(f"Skipping {branch}/{path}: {exc}")

@@ -24,6 +24,7 @@ def main() -> int:
     ap.add_argument("--work-root", required=True)
     ap.add_argument("--result-root", required=True)
     ap.add_argument("--hardware", default="xeon6")
+    ap.add_argument("--recipe-hardware", default=None)
     ap.add_argument("--input-len", type=int, default=128)
     ap.add_argument("--output-len", type=int, default=128)
     ap.add_argument("--num-prompts", type=int, default=5)
@@ -37,6 +38,7 @@ def main() -> int:
     ap.add_argument("--skip", action="append", default=[],
                     help="Exact model ID to mark SKIP without starting a container")
     args = ap.parse_args()
+    args.recipe_hardware = args.recipe_hardware or args.hardware
     if args.benchmark_runs < 1:
         ap.error("--benchmark-runs must be positive")
 
@@ -48,7 +50,7 @@ def main() -> int:
         missing = wanted - {m["hf_id"] for m in models}
         if missing:
             print(
-                "Requested model(s) not found in Xeon6 discovery: "
+                f"Requested model(s) not found in {args.recipe_hardware} discovery: "
                 + ", ".join(sorted(missing)),
                 file=sys.stderr,
             )
@@ -69,6 +71,7 @@ def main() -> int:
             (destination / "result.json").write_text(json.dumps({
                 "model": model,
                 "hardware": args.hardware,
+                "recipe_hardware": args.recipe_hardware,
                 "recipe_url": item.get("recipe_url"),
                 "status": "SKIP",
                 "skip_reason": reason,
@@ -97,6 +100,8 @@ def main() -> int:
             args.result_root,
             "--hardware",
             args.hardware,
+            "--recipe-hardware",
+            args.recipe_hardware,
             "--input-len",
             str(args.input_len),
             "--output-len",

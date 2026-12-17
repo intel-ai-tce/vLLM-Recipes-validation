@@ -75,6 +75,7 @@ def main() -> int:
                 "run_id": args.run_id,
                 "run_date": args.run_date,
                 "hardware": data.get("hardware"),
+                "recipe_hardware": data.get("recipe_hardware", data.get("hardware")),
                 "recipe_tools": recipe_tools,
                 "recipe_url": data.get("recipe_url"),
                 "workload": data.get("workload"),
@@ -115,6 +116,8 @@ def main() -> int:
         "history_path": f"history/{args.run_date}/{args.run_id}",
         "recipe_tools": recipe_tools,
         "hardware": args.hardware,
+        "recipe_hardware": (rows[0].get("recipe_hardware", args.hardware)
+                            if rows else args.hardware),
         "tested": len(rows),
         "attempted": sum(r.get("status") != "SKIP" for r in rows),
         "passed": sum(r.get("status") == "PASS" for r in rows),
