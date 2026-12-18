@@ -17,8 +17,23 @@ if ! docker info >/dev/null 2>&1; then
   exit 2
 fi
 
-echo "==> Pulling vLLM image: $VLLM_IMAGE"
-docker pull "$VLLM_IMAGE"
+case "${VLLM_IMAGE_SOURCE:-online}" in
+  online)
+    echo "==> Pulling vLLM image: $VLLM_IMAGE"
+    docker pull "$VLLM_IMAGE"
+    ;;
+  local)
+    echo "==> Using local vLLM image: $VLLM_IMAGE"
+    if ! docker image inspect "$VLLM_IMAGE" >/dev/null 2>&1; then
+      echo "ERROR: Local Docker image not found: $VLLM_IMAGE" >&2
+      exit 2
+    fi
+    ;;
+  *)
+    echo "ERROR: Invalid VLLM_IMAGE_SOURCE: $VLLM_IMAGE_SOURCE" >&2
+    exit 2
+    ;;
+esac
 
 # A fresh checkout fetches the requested remote ref on every run, even on a
 # persistent runner or after switching forks. Only tools/recipes is mounted.

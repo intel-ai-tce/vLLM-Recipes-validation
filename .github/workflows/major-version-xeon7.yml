@@ -13,6 +13,12 @@ on:
         description: Pinned vLLM release (v0.35.0 or 0.35.0)
         required: true
         default: v0.35.0
+      image_source:
+        description: Docker image source (online registry or local runner)
+        type: choice
+        required: true
+        default: online
+        options: [online, local]
       vllm_image:
         description: Optional pinned CPU image override
         required: false
@@ -63,6 +69,7 @@ jobs:
     env:
       HARDWARE: xeon7
       RECIPE_HARDWARE: xeon6
+      VLLM_IMAGE_SOURCE: ${{ inputs.image_source || 'online' }}
       HF_HOME: ${{ vars.HF_HOME }}
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       RECIPE_TOOLS_REPO: ${{ inputs.recipe_tools_repo }}
@@ -89,6 +96,10 @@ jobs:
           version="v${REQUESTED_VERSION#v}"
           [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
           [[ "$BENCH_NUM_RUNS" =~ ^[1-9][0-9]*$ ]] || exit 2
+          if [[ "$VLLM_IMAGE_SOURCE" == local && -z "$REQUESTED_IMAGE" ]]; then
+            echo '::error::Local image mode requires vllm_image'
+            exit 2
+          fi
           image="${REQUESTED_IMAGE:-vllm/vllm-openai-cpu:${version}-x86_64}"
           [[ -n "$image" && "$image" != *$'\n'* ]] || exit 2
           scratch="$RUNNER_TEMP/xeon7-major-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -103,6 +114,7 @@ jobs:
             echo "### Xeon 7 validation — Xeon 6 Recipes"
             echo "Pinned release: \`$version\`"
             echo "Image: \`$image\`"
+            echo "Image source: \`$VLLM_IMAGE_SOURCE\`"
             echo "Published catalog: \`validated-xeon7-${version}\`"
           } >> "$GITHUB_STEP_SUMMARY"
           lscpu | grep -E 'Model name:|Socket\(s\):|NUMA node\(s\):' || true
@@ -165,6 +177,7 @@ jobs:
               'runner': os.environ.get('MAJOR_RUNNER', ''),
               'model': os.environ.get('MAJOR_MODEL', ''),
               'image_override': os.environ.get('MAJOR_IMAGE_OVERRIDE', ''),
+              'image_source': os.environ.get('VLLM_IMAGE_SOURCE', 'online'),
               'recipe_api_base': os.environ.get('RECIPES_BASE_URL', ''),
               'vllm_env_vars': os.environ.get('MAJOR_VLLM_ENVS', ''),
               'recipe_tools_repo': os.environ.get('RECIPE_TOOLS_REPO', ''),
