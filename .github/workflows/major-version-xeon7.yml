@@ -32,6 +32,21 @@ on:
         description: Exact model ID; blank validates all Xeon 6 recipes on Xeon 7
         required: false
         default: ''
+      server_start_timeout:
+        description: Server startup timeout (seconds)
+        type: number
+        required: true
+        default: 10800
+      engine_ready_timeout:
+        description: Engine ready timeout (seconds)
+        type: number
+        required: true
+        default: 7200
+      bench_timeout:
+        description: Benchmark timeout (seconds)
+        type: number
+        required: true
+        default: 7200
       recipe_api_base:
         description: Recipes API URL
         required: false
@@ -79,9 +94,9 @@ jobs:
       TEST_MODEL: ${{ inputs.model }}
       BENCH_NUM_PROMPTS: '100'
       BENCH_NUM_RUNS: ${{ inputs.benchmark_runs }}
-      SERVER_START_TIMEOUT_SEC: '7200'
-      VLLM_ENGINE_READY_TIMEOUT_S: '1800'
-      BENCH_TIMEOUT_SEC: '7200'
+      SERVER_START_TIMEOUT_SEC: ${{ inputs.server_start_timeout }}
+      VLLM_ENGINE_READY_TIMEOUT_S: ${{ inputs.engine_ready_timeout }}
+      BENCH_TIMEOUT_SEC: ${{ inputs.bench_timeout }}
       VALIDATION_RUN_ID: major-${{ github.run_number }}-attempt-${{ github.run_attempt }}
       REQUESTED_VERSION: ${{ inputs.vllm_version }}
       REQUESTED_IMAGE: ${{ inputs.vllm_image }}
@@ -96,6 +111,13 @@ jobs:
           version="v${REQUESTED_VERSION#v}"
           [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
           [[ "$BENCH_NUM_RUNS" =~ ^[1-9][0-9]*$ ]] || exit 2
+          for timeout in "$SERVER_START_TIMEOUT_SEC" "$VLLM_ENGINE_READY_TIMEOUT_S" "$BENCH_TIMEOUT_SEC"; do
+            [[ "$timeout" =~ ^[1-9][0-9]*$ ]] || { echo '::error::Timeouts must be positive integers'; exit 2; }
+          done
+          if (( VLLM_ENGINE_READY_TIMEOUT_S >= SERVER_START_TIMEOUT_SEC )); then
+            echo '::error::Engine ready timeout must be shorter than server startup timeout'
+            exit 2
+          fi
           if [[ "$VLLM_IMAGE_SOURCE" == local && -z "$REQUESTED_IMAGE" ]]; then
             echo '::error::Local image mode requires vllm_image'
             exit 2
@@ -184,6 +206,9 @@ jobs:
               'recipe_tools_ref': os.environ.get('RECIPE_TOOLS_REF', ''),
               'bench_num_prompts': os.environ.get('BENCH_NUM_PROMPTS', ''),
               'bench_num_runs': os.environ.get('BENCH_NUM_RUNS', ''),
+              'server_start_timeout_sec': os.environ.get('SERVER_START_TIMEOUT_SEC', ''),
+              'engine_ready_timeout_s': os.environ.get('VLLM_ENGINE_READY_TIMEOUT_S', ''),
+              'bench_timeout_sec': os.environ.get('BENCH_TIMEOUT_SEC', ''),
           }
           (root / 'major-run-metadata.json').write_text(
               json.dumps(metadata, indent=2) + '\n')
