@@ -3,6 +3,15 @@ name: Major Version Xeon 7 Comparison Report
 on:
   workflow_dispatch:
     inputs:
+      report_mode:
+        description: Single validation run or release comparison
+        type: choice
+        options: [single, comparison]
+        default: single
+      run_number:
+        description: Single mode only; blank selects latest complete run
+        type: string
+        default: ''
       start_version:
         description: Optional first release; empty compares latest two
         required: false
@@ -33,10 +42,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Compare Xeon 7 major releases
+      - name: Generate Xeon 7 validation report
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          REPORT_MODE: ${{ inputs.report_mode || 'single' }}
+          RUN_NUMBER: ${{ inputs.run_number || '' }}
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id || '' }}
           START_VERSION: ${{ inputs.start_version || '' }}
           END_VERSION: ${{ inputs.end_version || '' }}
         shell: bash
@@ -45,7 +57,13 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_compare_major*.py' -v
           common=(--repo "$GH_REPO" --output-dir "$RUNNER_TEMP/xeon7-major-report" \
                   --hardware xeon7 --recipe-hardware xeon6 --allow-tool-source-change)
-          if [[ -z "$START_VERSION" && -z "$END_VERSION" ]]; then
+          python3 -m unittest discover -s scripts -p 'test_report_xeon7_single.py' -v
+          if [[ "$REPORT_MODE" == single ]]; then
+            [[ -z "$START_VERSION$END_VERSION" ]] || { echo 'Use comparison mode for release ranges'; exit 2; }
+            python3 scripts/report_xeon7_single.py --repo "$GH_REPO" \
+              --output-dir "$RUNNER_TEMP/xeon7-major-report" \
+              --run-number "$RUN_NUMBER" --run-id "$TRIGGER_RUN_ID"
+          elif [[ -z "$START_VERSION" && -z "$END_VERSION" ]]; then
             python3 scripts/compare_major.py "${common[@]}"
           else
             [[ -z "$START_VERSION" ]] || common+=(--start-version "$START_VERSION")
