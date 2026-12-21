@@ -178,6 +178,24 @@ def build_email_html(n: dict) -> str:
 
 def build_payloads(n: dict) -> list[dict]:
     """One Teams overview post, carrying full HTML for the email branch."""
+    if n.get("report_type") == "xeon7_major":
+        for field in ("email_subject", "email_html"):
+            if not isinstance(n.get(field), str) or not n[field].strip():
+                raise ValueError(f"Xeon 7 notification requires nonempty {field}")
+        overview = build_payload(n)
+        card = overview["attachments"][0]["content"]
+        card["body"][0]["text"] = n["email_subject"]
+        card["body"][1]["text"] = "Xeon 7 single-run validation report"
+        card["body"][2]["facts"] = card["body"][2]["facts"][:4]
+        card["body"][3:] = [{
+            "type": "TextBlock", "wrap": True,
+            "text": "Full per-model results are in the email report. No release comparison.",
+        }]
+        overview.update({key: n.get(key, "") for key in (
+            "report_type", "comparison_mode", "hardware", "email_subject",
+            "email_html", "date")})
+        overview["nightly_email_html"] = ""
+        return [overview]
     if n.get("report_type") in ("xpu_weekly", "xpu_major"):
         # Preserve the Teams trigger marker and Date fact position used by
         # the existing Power Automate weekly email action.

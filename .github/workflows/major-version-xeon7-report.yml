@@ -109,3 +109,11 @@ jobs:
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m 'docs: update Xeon 7 major release comparison'
           git -C "$worktree" push origin HEAD:report
+
+      - name: Send Xeon 7 report notification
+        if: vars.MAJOR_REPORT_TEAMS_ENABLED == 'true' && (inputs.report_mode || 'single') == 'single'
+        env:
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+        run: |
+          python3 scripts/send_teams_report.py \
+            --notification "$RUNNER_TEMP/xeon7-major-report/notification.json"

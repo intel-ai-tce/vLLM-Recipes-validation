@@ -85,6 +85,22 @@ def generate(meta, summary, url, output):
     (output/'latest.md').write_text(md, encoding='utf-8')
     (output/'latest.html').write_text(page, encoding='utf-8')
     (output/'filename.txt').write_text(f"single-{summary['run_id']}.md\n")
+    repo_url = url.split('/actions/runs/', 1)[0]
+    report_url = f'{repo_url}/blob/report/major/xeon7'
+    image_tag = tools['image'].rsplit(':', 1)[-1]
+    notification = {
+        'report_type': 'xeon7_major', 'comparison_mode': 'baseline',
+        'hardware': 'xeon7', 'date': summary.get('run_date', ''),
+        'tested': count, 'passed': summary['passed'],
+        'failed': summary['failed'], 'skipped': 0,
+        'email_subject': (f'{title}: {image_tag} - '
+                          f"{summary.get('run_date', '')}"),
+        'email_html': page,
+        'exact_report_url': f"{report_url}/history/single-{summary['run_id']}.md",
+        'report_url': f'{report_url}/latest.md', 'latest_run_url': url,
+    }
+    (output/'notification.json').write_text(
+        json.dumps(notification, indent=2) + '\n', encoding='utf-8')
 
 
 def main():
