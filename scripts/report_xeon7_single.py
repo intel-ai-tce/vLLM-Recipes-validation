@@ -100,10 +100,16 @@ def generate(meta, summary, url, output, platform=None):
              ('output_throughput', 'p99_ttft_ms', 'p99_tpot_ms')],
              r.get('error') or '—']
             for r in sorted(summary['models'], key=lambda r: r['model'])]
+    failed_rows = [[r[0], r[1], r[-1]] for r in data if r[1] == 'FAIL']
     summary_fields = [f for f in fields if f[0] in
                       ('Validation run', 'Run date', 'Validation coverage',
                        'Passed', 'Failed', 'Pass rate')]
     fields = [f for f in fields if f not in summary_fields]
+    summary_fields.insert(2, ('Tested', str(count)))
+    software_keys = ('Docker image', 'Image ID', 'Image source',
+                     'Actual vLLM version(s)')
+    software = [f for f in fields if f[0] in software_keys]
+    fields = [f for f in fields if f[0] not in software_keys]
     platform = platform or [('Platform information', 'Not recorded')]
     def md_table(head, rows):
         def line(row):
@@ -126,16 +132,20 @@ def generate(meta, summary, url, output, platform=None):
                 + line(head, 'th') + ''.join(line(r, 'td') for r in rows) + '</table>')
     output.mkdir(parents=True, exist_ok=True)
     sections = [('Validation summary', ['Item', 'Value'], summary_fields),
+                (f'Failed models ({len(failed_rows)})',
+                 ['Model', 'Status', 'Error reason'], failed_rows),
                 ('Model results', headers, data),
                 ('Validation configuration', ['Configuration', 'Value'], fields),
+                ('Software details', ['Software', 'Value'], software),
                 ('Platform details', ['Platform', 'Value'], platform)]
     md = f'# {title}\n\n{note}\n\n' + '\n\n'.join(
-        f'## {heading}\n\n' + md_table(head, rows)
+        f'## {heading}\n\n' + (md_table(head, rows) if rows else 'No failed models.')
         for heading, head, rows in sections) + '\n'
     page = (f'<!doctype html><html><meta charset="utf-8"><title>{title}</title>'
             f'<body style="font-family:Aptos,Arial,sans-serif"><h1>{title}</h1>'
             f'<p>{html.escape(note)}</p>' + ''.join(
-                f'<h2>{heading}</h2>' + html_table(head, rows)
+                f'<h2>{heading}</h2>' + (html_table(head, rows) if rows
+                                           else '<p>No failed models.</p>')
                 for heading, head, rows in sections) + '</body></html>')
     (output/'latest.md').write_text(md, encoding='utf-8')
     (output/'latest.html').write_text(page, encoding='utf-8')
