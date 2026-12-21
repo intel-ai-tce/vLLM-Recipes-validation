@@ -46,7 +46,32 @@ def validate(root, number, attempt):
     return meta, summary
 
 
-def generate(meta, summary, url, output):
+def platform_details(root):
+    paths = sorted(p for p in root.rglob('system-info.txt')
+                   if 'models' not in p.relative_to(root).parts)
+    if not paths:
+        return [('Platform information', 'Not recorded')]
+    raw = paths[0].read_text(encoding='utf-8', errors='replace')
+    fields = []
+    for key in ('Architecture', 'Model name', 'CPU(s)', 'Socket(s)',
+                'Core(s) per socket', 'Thread(s) per core', 'NUMA node(s)',
+                'CPU max MHz'):
+        match = re.search(r'^' + re.escape(key) + r':\s*(.+)$', raw, re.M)
+        if match:
+            fields.append((key, match.group(1).strip()))
+    for label, pattern in (
+        ('Memory', r'^Mem:\s+(\S+)'),
+        ('Swap', r'^Swap:\s+(\S+)'),
+        ('Kernel', r'^Linux\s+\S+\s+(\S+)'),
+        ('Host Python', r'^Python\s+(\S+)'),
+    ):
+        match = re.search(pattern, raw, re.M)
+        if match:
+            fields.append((label, match.group(1)))
+    return fields or [('Platform information', 'Not recorded')]
+
+
+def generate(meta, summary, url, output, platform=None):
     tools = summary['recipe_tools']
     title = 'vLLM Recipes Xeon 7 Validation Report'
     count = summary['tested']
@@ -69,19 +94,49 @@ def generate(meta, summary, url, output):
     def metric(row, key):
         v = (row.get('metrics') or {}).get(key)
         return f'{v:.2f}' if row['status'] == 'PASS' and isinstance(v, (int, float)) and math.isfinite(v) else '—'
-    headers = ['Model', 'Status', 'P99 TTFT (ms)', 'P99 TPOT (ms)', 'Output tok/s']
-    data = [[r['model'], r['status'], *[metric(r, k) for k in ('p99_ttft_ms', 'p99_tpot_ms', 'output_throughput')]] for r in sorted(summary['models'], key=lambda r:r['model'])]
+    headers = ['Model', 'Status', 'Output tok/s', 'P99 TTFT (ms)',
+               'P99 TPOT (ms)', 'Error reason']
+    data = [[r['model'], r['status'], *[metric(r, k) for k in
+             ('output_throughput', 'p99_ttft_ms', 'p99_tpot_ms')],
+             r.get('error') or '—']
+            for r in sorted(summary['models'], key=lambda r: r['model'])]
+    summary_fields = [f for f in fields if f[0] in
+                      ('Validation run', 'Run date', 'Validation coverage',
+                       'Passed', 'Failed', 'Pass rate')]
+    fields = [f for f in fields if f not in summary_fields]
+    platform = platform or [('Platform information', 'Not recorded')]
     def md_table(head, rows):
         def line(row):
             return '| ' + ' | '.join(str(v).replace('|', r'\|').replace('\n', ' ') for v in row) + ' |'
         return '\n'.join([line(head), line(['---']*len(head)), *map(line, rows)])
     def html_table(head, rows):
         def line(row, tag):
-            return '<tr>' + ''.join(f'<{tag} style="border:1px solid #aaa;padding:6px">{html.escape(str(v))}</{tag}>' for v in row) + '</tr>'
-        return '<table style="border-collapse:collapse">'+line(head,'th')+''.join(line(r,'td') for r in rows)+'</table>'
+            cells = []
+            for i, value in enumerate(row):
+                style = 'border:1px solid #cbd5e1;padding:6px;'
+                if tag == 'th':
+                    style += 'background-color:#e9eef5;font-weight:bold;'
+                elif head[i] == 'Status':
+                    style += {'PASS': 'background-color:#dcfce7;color:#166534;',
+                              'FAIL': 'background-color:#fee2e2;color:#991b1b;'}.get(value, '')
+                    style += 'font-weight:bold;'
+                cells.append(f'<{tag} style="{style}">{html.escape(str(value))}</{tag}>')
+            return '<tr>' + ''.join(cells) + '</tr>'
+        return ('<table style="border-collapse:collapse;width:100%;font-size:13px">'
+                + line(head, 'th') + ''.join(line(r, 'td') for r in rows) + '</table>')
     output.mkdir(parents=True, exist_ok=True)
-    md = f'# {title}\n\n{note}\n\n'+md_table(['Configuration','Value'], fields)+'\n\n## Model results\n\n'+md_table(headers,data)+'\n'
-    page = f'<!doctype html><html><meta charset="utf-8"><title>{title}</title><body style="font-family:Aptos,Arial,sans-serif"><h1>{title}</h1><p>{html.escape(note)}</p>'+html_table(['Configuration','Value'],fields)+'<h2>Model results</h2>'+html_table(headers,data)+'</body></html>'
+    sections = [('Validation summary', ['Item', 'Value'], summary_fields),
+                ('Model results', headers, data),
+                ('Validation configuration', ['Configuration', 'Value'], fields),
+                ('Platform details', ['Platform', 'Value'], platform)]
+    md = f'# {title}\n\n{note}\n\n' + '\n\n'.join(
+        f'## {heading}\n\n' + md_table(head, rows)
+        for heading, head, rows in sections) + '\n'
+    page = (f'<!doctype html><html><meta charset="utf-8"><title>{title}</title>'
+            f'<body style="font-family:Aptos,Arial,sans-serif"><h1>{title}</h1>'
+            f'<p>{html.escape(note)}</p>' + ''.join(
+                f'<h2>{heading}</h2>' + html_table(head, rows)
+                for heading, head, rows in sections) + '</body></html>')
     (output/'latest.md').write_text(md, encoding='utf-8')
     (output/'latest.html').write_text(page, encoding='utf-8')
     (output/'filename.txt').write_text(f"single-{summary['run_id']}.md\n")
@@ -126,7 +181,8 @@ def main():
             except (ValueError, KeyError, TypeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
                 print(f'Skipping run {number} attempt {attempt}: {exc}')
                 continue
-            generate(meta, summary, url, a.output_dir)
+            generate(meta, summary, url, a.output_dir,
+                     platform_details(Path(directory)))
             return
     raise SystemExit('No complete Xeon 7 validation artifact found for requested selection')
 
