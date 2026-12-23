@@ -188,6 +188,40 @@ PY
     CONVERTER_ARGS=()
     if [[ -n "$SWEEP_MAX_MODEL_LEN" ]]; then
        CONVERTER_ARGS+=(--max-model-len "$SWEEP_MAX_MODEL_LEN")
+    elif [[ "$ENABLE_CONTEXT_SWEEP" != true ]]; then
+       # Resolve the recipe default before generating sweep candidates.
+       python3 "$RECIPE_TOOL_PATH/recipe_json_to_vllm_config.py" \
+         --model "$SWEEP_MODEL" --hardware "$SWEEP_HARDWARE" \
+         --api-base "$SWEEP_RECIPES_BASE_URL" \
+         --config-out /output/recipe-default-config.yml \
+         --env-out /output/recipe-default-env.sh
+
+       REQUIRED_CONTEXT_LEN=$((SWEEP_INPUT_TOKENS + SWEEP_OUTPUT_TOKENS))
+
+       RECIPE_MAX_MODEL_LEN=$(python3 - <<"PY"
+import yaml
+
+with open("/output/recipe-default-config.yml", encoding="utf-8") as f:
+    config = yaml.safe_load(f)
+
+value = config.get("max-model-len")
+if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+    print(value)
+PY
+       )
+
+       if [[ -n "$RECIPE_MAX_MODEL_LEN" ]] &&
+          (( REQUIRED_CONTEXT_LEN > RECIPE_MAX_MODEL_LEN )); then
+          echo "WARNING: Increasing max-model-len for sweep workload"
+          echo "  Recipe default: $RECIPE_MAX_MODEL_LEN"
+          echo "  Required context: $REQUIRED_CONTEXT_LEN"
+          CONVERTER_ARGS+=(--max-model-len "$REQUIRED_CONTEXT_LEN")
+       elif [[ -n "$RECIPE_MAX_MODEL_LEN" ]]; then
+          echo "Retaining recipe max-model-len: $RECIPE_MAX_MODEL_LEN"
+       else
+          echo "Recipe has no explicit positive max-model-len"
+          echo "Retaining vLLM context-length resolution"
+       fi
     fi
     python3 "$RECIPE_TOOL_PATH/recipe_json_to_vllm_config.py" \
       --model "$SWEEP_MODEL" --hardware "$SWEEP_HARDWARE" \
