@@ -26,7 +26,15 @@ require(re.fullmatch(r'[a-zA-Z0-9_-]+',a.hardware),'Invalid hardware')
 require(a.accelerator in ('cpu','gpu','xpu'),'Invalid accelerator')
 require(a.csp in ('on-prem','aws'),'Invalid CSP')
 with tempfile.TemporaryDirectory() as tmp:
-    tmp=Path(tmp); unpack(a.sweep,tmp/'sweep'); unpack(a.perfspect,tmp/'perf')
+    tmp=Path(tmp); unpack(a.sweep,tmp/'sweep')
+    perf_dir=tmp/'perf'
+    if a.perfspect.suffix.lower()=='.json':
+        perf_dir.mkdir()
+        shutil.copyfile(a.perfspect,perf_dir/a.perfspect.name)
+    elif a.perfspect.suffix.lower()=='.zip':
+        unpack(a.perfspect,perf_dir)
+    else:
+        raise ValueError('PerfSpect input must be a .json report or .zip archive')
     root=one((tmp/'sweep').rglob('concurrency-recommendation.json'),'concurrency recommendation').parent
     perf=one((f for f in (tmp/'perf').rglob('*.json') if isinstance(read(f),dict) and 'GPU' in read(f)), 'PerfSpect JSON')
     versions={f.read_text().strip().lstrip('vV') for d in (tmp/'sweep',tmp/'perf') for f in d.rglob('vllm-version.txt')}

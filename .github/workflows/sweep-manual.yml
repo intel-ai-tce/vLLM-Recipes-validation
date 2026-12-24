@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing release containing original ZIP files
+        description: Existing release containing original sweep and PerfSpect assets
         required: true
         type: string
       sweep_asset:
@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       perfspect_asset:
-        description: PerfSpect or metadata ZIP filename
+        description: PerfSpect JSON (preferred) or metadata ZIP filename
         required: true
         type: string
       hardware:
@@ -65,7 +65,7 @@ jobs:
           IMAGE: ${{ inputs.docker_image }}
         run: |
           set -euo pipefail
-          [[ "$SWEEP" =~ ^[a-zA-Z0-9._-]+\.zip$ && "$PERF" =~ ^[a-zA-Z0-9._-]+\.zip$ && "$SWEEP" != "$PERF" ]]
+          [[ "$SWEEP" =~ ^[a-zA-Z0-9._-]+\.zip$ && "$PERF" =~ ^[a-zA-Z0-9._-]+\.(json|zip)$ && "$SWEEP" != "$PERF" ]]
           [[ "$HW" =~ ^[a-zA-Z0-9_-]+$ ]]
           work=$(mktemp -d "$RUNNER_TEMP/manual-sweep.XXXXXX")
           echo "EXPORT_WORK=$work" >> "$GITHUB_ENV"
