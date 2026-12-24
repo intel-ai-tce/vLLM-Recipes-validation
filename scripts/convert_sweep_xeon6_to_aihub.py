@@ -11,17 +11,42 @@ p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--source', type=Path, required=True)
 p.add_argument('--output', type=Path, required=True)
 p.add_argument('--perfspect', type=Path, required=True)
-p.add_argument('--version', required=True)
-p.add_argument('--run-url', required=True)
+p.add_argument('--version', required=True, help='Verified benchmark-time vLLM version')
+p.add_argument('--env-file', type=Path, help='Original environment file if outside standard layout')
+p.add_argument('--image', help='Benchmark-time Docker image (manual sweeps without recipe-tools.json)')
+p.add_argument('--hardware', default='xeon6', help='Recipe hardware for manual sweeps')
+p.add_argument('--run-url', default='manual sweep', help='Optional source URL or identifier')
 p.add_argument('--csp', choices=['on-prem', 'aws'], default='on-prem')
 a = p.parse_args()
 root = a.source
-sweep = root / 'sweep'
+sweep = root / 'sweep' if (root / 'sweep').is_dir() else root
 def read(path):
     return json.loads(path.read_text())
-meta = read(root / 'sweep-metadata.json')
-tools = read(root / 'recipe-tools.json')
 rec = read(sweep / 'concurrency-recommendation.json')
+base = sweep / 'results/concurrency-tuning'
+if (root / 'sweep-metadata.json').is_file():
+    meta = read(root / 'sweep-metadata.json')
+else:
+    # Manual Recipes Tool output has no validation-wrapper metadata.
+    samples = [read(f) for f in sorted(base.glob('*/run=*.json'))]
+    samples = [d for d in samples if d.get('completed', 0) > 0]
+    if not samples:
+        p.error('No completed native concurrency results')
+    first = samples[0]
+    meta = dict(stage='concurrency', hardware=a.hardware,
+                model=first['model_id'], input_tokens=first['random_input_len'],
+                output_tokens=first['random_output_len'], metadata_source='native results')
+tools_path = root / 'recipe-tools.json'
+tools = read(tools_path) if tools_path.is_file() else {}
+if a.image:
+    if tools.get('image') and tools['image'] != a.image:
+        p.error('--image conflicts with recorded image')
+    tools['image'] = a.image
+if not tools.get('image'):
+    p.error('Supply --image for a manual Docker sweep')
+env_path = a.env_file or (root / 'env.sh' if sweep != root else root.parent / 'env.sh')
+if not env_path.is_file():
+    p.error(f'Missing benchmark-time environment: {env_path}')
 assert meta['stage'] in ('all', 'concurrency'), 'No concurrency stage'
 assert re.fullmatch(r'\d+\.\d+\.\d+[\w.+-]*', a.version), 'Invalid vLLM version'
 config = sweep / 'parallel-layout-config.yml'
@@ -65,7 +90,7 @@ with zipfile.ZipFile(a.output / 'concurrency-sweep.zip', 'w', zipfile.ZIP_DEFLAT
     z.writestr('manifest.yaml', json.dumps(manifest, indent=2))
     z.write(a.perfspect, 'perfspect.json')
     z.write(config, 'recipe_config.yml')
-    z.write(root / 'env.sh', 'recipe_env.sh')
+    z.write(env_path, 'recipe_env.sh')
     for c, path in sorted(selected.items()):
         z.write(path, f'results/c{c}.json')
 summary = dict(source=meta, source_run=a.run_url, version=a.version, image=tools, concurrency_recommendation={k:v for k,v in rec.items() if k != 'candidates'}, selected_records=provenance, candidates=rec['candidates'])

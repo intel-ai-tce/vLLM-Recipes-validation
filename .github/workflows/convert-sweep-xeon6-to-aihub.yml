@@ -14,20 +14,17 @@ on:
         required: true
         type: string
       vllm_version:
-        description: Verified historical vLLM version (blank probes original image)
+        description: Verified historical vLLM version (blank uses recorded version or probes original image)
         type: string
 permissions:
   contents: read
   actions: read
 jobs:
-  resolve:
-    runs-on: ubuntu-latest
-    outputs:
-      id: ${{ steps.source.outputs.id }}
-      attempt: ${{ steps.source.outputs.attempt }}
-      runner: ${{ steps.source.outputs.runner }}
-      artifact: ${{ steps.source.outputs.artifact }}
-      csp: ${{ steps.source.outputs.csp }}
+  convert:
+    runs-on: [self-hosted, linux, x64, recipe-validation, "${{ inputs.runner_label }}"]
+    timeout-minutes: 30
+    env:
+      VERSION_OVERRIDE: ${{ inputs.vllm_version }}
     steps:
       - id: source
         env:
@@ -46,29 +43,18 @@ jobs:
           csp=$(jq -er 'if .labels | index("aws") then "aws" elif .labels | index("local") then "on-prem" else error("Unknown location") end' <<< "$job")
           artifact="xeon6-sweep-$NUMBER-attempt-$attempt"
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts?per_page=100" --jq '.artifacts[]' | jq -es --arg n "$artifact" 'any(.[]; .name == $n and .expired == false)'
+          [[ "$RUNNER_NAME" == "$runner" ]] || { echo "Wrong runner: expected $runner"; exit 1; }
           printf 'id=%s\nattempt=%s\nrunner=%s\nartifact=%s\ncsp=%s\n' "$id" "$attempt" "$runner" "$artifact" "$csp" >> "$GITHUB_OUTPUT"
-  convert:
-    needs: resolve
-    runs-on: [self-hosted, linux, x64, recipe-validation, "${{ inputs.runner_label }}"]
-    timeout-minutes: 30
-    env:
-      ORIGINAL_RUNNER: ${{ needs.resolve.outputs.runner }}
-      VERSION_OVERRIDE: ${{ inputs.vllm_version }}
-      SOURCE_ID: ${{ needs.resolve.outputs.id }}
-      SOURCE_ATTEMPT: ${{ needs.resolve.outputs.attempt }}
-      CSP: ${{ needs.resolve.outputs.csp }}
-    steps:
       - uses: actions/checkout@v6
       - name: Verify runner and isolate workspace
         run: |
           set -euo pipefail
-          [[ "$RUNNER_NAME" == "$ORIGINAL_RUNNER" ]]
           work=$(mktemp -d "$RUNNER_TEMP/aihub.XXXXXX")
           echo "EXPORT_WORK=$work" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.resolve.outputs.artifact }}
-          run-id: ${{ needs.resolve.outputs.id }}
+          name: ${{ steps.source.outputs.artifact }}
+          run-id: ${{ steps.source.outputs.id }}
           github-token: ${{ github.token }}
           path: ${{ env.EXPORT_WORK }}/source
       - name: Verify host and collect PerfSpect
@@ -107,6 +93,10 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9.+_-]*$ ]]
           echo "HISTORICAL_VERSION=$version" >> "$GITHUB_ENV"
       - name: Convert concurrency results
+        env:
+          SOURCE_ID: ${{ steps.source.outputs.id }}
+          SOURCE_ATTEMPT: ${{ steps.source.outputs.attempt }}
+          CSP: ${{ steps.source.outputs.csp }}
         run: |
           set -euo pipefail
           python3 scripts/convert_sweep_xeon6_to_aihub.py \
@@ -116,7 +106,7 @@ jobs:
           cat "$EXPORT_WORK/out/summary.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v5
         with:
-          name: aihub-${{ needs.resolve.outputs.artifact }}
+          name: aihub-${{ steps.source.outputs.artifact }}
           path: ${{ env.EXPORT_WORK }}/out/
           retention-days: 90
       - name: Cleanup
