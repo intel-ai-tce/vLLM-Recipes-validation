@@ -48,7 +48,9 @@ env_path = a.env_file or (root / 'env.sh' if sweep != root else root.parent / 'e
 if not env_path.is_file():
     p.error(f'Missing benchmark-time environment: {env_path}')
 assert meta['stage'] in ('all', 'concurrency'), 'No concurrency stage'
-assert re.fullmatch(r'\d+\.\d+\.\d+[\w.+-]*', a.version), 'Invalid vLLM version'
+a.version = a.version[1:] if a.version.startswith(('v', 'V')) else a.version
+if not re.fullmatch(r'\d+\.\d+\.\d+[\w.+-]*', a.version):
+    p.error('Invalid vLLM version: expected 0.35.0 or v0.35.0')
 config = sweep / 'parallel-layout-config.yml'
 # Generated launch script is the source of truth for the stage config.
 launcher = (sweep / 'run_concurrency_sweep.sh').read_text()
