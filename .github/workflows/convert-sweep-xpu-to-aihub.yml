@@ -16,6 +16,10 @@ on:
       vllm_version:
         description: Verified historical vLLM version (blank uses recorded version or probes original image)
         type: string
+      upload_to_aihub:
+        description: Publish converted bundle to AIHub (do not enable for already imported results)
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -119,6 +123,19 @@ jobs:
         with:
           name: aihub-${{ steps.source.outputs.artifact }}
           path: ${{ env.EXPORT_WORK }}/out/
+          retention-days: 90
+      - name: Publish to AIHub
+        if: ${{ inputs.upload_to_aihub }}
+        env:
+          AIHUB_ACCESS_KEY: ${{ secrets.AIHUB_ACCESS_KEY }}
+          AIHUB_SECRET_KEY: ${{ secrets.AIHUB_SECRET_KEY }}
+        run: bash scripts/upload_aihub.sh "$EXPORT_WORK/out/concurrency-sweep.zip" "$EXPORT_WORK/out/aihub-import-response.json"
+      - uses: actions/upload-artifact@v5
+        if: ${{ always() && inputs.upload_to_aihub && env.EXPORT_WORK != '' }}
+        with:
+          name: aihub-import-${{ steps.source.outputs.artifact }}
+          path: ${{ env.EXPORT_WORK }}/out/aihub-import-response.json
+          if-no-files-found: ignore
           retention-days: 90
       - name: Cleanup
         if: always()
