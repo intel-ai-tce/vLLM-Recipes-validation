@@ -1,0 +1,105 @@
+name: Manual Recipe Sweep Import
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release containing original ZIP files
+        required: true
+        type: string
+      sweep_asset:
+        description: Sweep ZIP filename
+        required: true
+        type: string
+      perfspect_asset:
+        description: PerfSpect or metadata ZIP filename
+        required: true
+        type: string
+      hardware:
+        description: Recipe hardware label (e.g. b200)
+        required: true
+        type: string
+      accelerator:
+        type: choice
+        options: [gpu, cpu, xpu]
+        default: gpu
+      platform_name:
+        description: Physical hardware display name
+        required: true
+        type: string
+      csp:
+        type: choice
+        options: [on-prem, aws]
+        default: on-prem
+      runner_label:
+        description: AIHub-enabled self-hosted runner label
+        required: true
+        type: string
+      vllm_version:
+        description: Historical version (blank detects vllm-version.txt)
+        type: string
+      docker_image:
+        description: Optional original image
+        type: string
+      upload_to_aihub:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  import:
+    runs-on: [self-hosted, linux, x64, recipe-validation, '${{ inputs.runner_label }}']
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Download and normalize manual sweep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          SWEEP: ${{ inputs.sweep_asset }}
+          PERF: ${{ inputs.perfspect_asset }}
+          HW: ${{ inputs.hardware }}
+          ACCEL: ${{ inputs.accelerator }}
+          PLATFORM: ${{ inputs.platform_name }}
+          CSP: ${{ inputs.csp }}
+          VERSION: ${{ inputs.vllm_version }}
+          IMAGE: ${{ inputs.docker_image }}
+        run: |
+          set -euo pipefail
+          [[ "$SWEEP" =~ ^[a-zA-Z0-9._-]+\.zip$ && "$PERF" =~ ^[a-zA-Z0-9._-]+\.zip$ && "$SWEEP" != "$PERF" ]]
+          [[ "$HW" =~ ^[a-zA-Z0-9_-]+$ ]]
+          work=$(mktemp -d "$RUNNER_TEMP/manual-sweep.XXXXXX")
+          echo "EXPORT_WORK=$work" >> "$GITHUB_ENV"
+          echo "ARTIFACT=manual-$HW-sweep-$GITHUB_RUN_NUMBER-attempt-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern "$SWEEP" --pattern "$PERF" --dir "$work" -- "$TAG"
+          python3 -m venv "$work/venv"
+          "$work/venv/bin/pip" install 'PyYAML==6.0.2'
+          "$work/venv/bin/python" scripts/import_manual_sweep.py --sweep "$work/$SWEEP" --perfspect "$work/$PERF" --output "$work/out" --hardware "$HW" --accelerator "$ACCEL" --platform-name "$PLATFORM" --csp "$CSP" --version "$VERSION" --image "$IMAGE" --source-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          cat "$work/out/sweep/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          printf '\nOriginal release: %s\n' "$TAG" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: ${{ env.EXPORT_WORK }}/out/sweep/
+          retention-days: 90
+      - uses: actions/upload-artifact@v5
+        with:
+          name: aihub-${{ env.ARTIFACT }}
+          path: ${{ env.EXPORT_WORK }}/out/aihub/
+          retention-days: 90
+      - name: Publish to AIHub
+        if: ${{ inputs.upload_to_aihub }}
+        env:
+          AIHUB_ACCESS_KEY: ${{ secrets.AIHUB_ACCESS_KEY }}
+          AIHUB_SECRET_KEY: ${{ secrets.AIHUB_SECRET_KEY }}
+        run: bash scripts/upload_aihub.sh "$EXPORT_WORK/out/aihub/concurrency-sweep.zip" "$EXPORT_WORK/out/aihub/aihub-import-response.json"
+      - uses: actions/upload-artifact@v5
+        if: ${{ always() && inputs.upload_to_aihub && env.EXPORT_WORK != '' }}
+        with:
+          name: aihub-import-${{ env.ARTIFACT }}
+          path: ${{ env.EXPORT_WORK }}/out/aihub/aihub-import-response.json
+          if-no-files-found: ignore
+          retention-days: 90
+      - name: Cleanup
+        if: always()
+        run: |
+          if [[ -n "${EXPORT_WORK:-}" && "$EXPORT_WORK" == "$RUNNER_TEMP"/manual-sweep.* ]]; then rm -rf -- "$EXPORT_WORK"; fi

@@ -1,0 +1,7 @@
+# Manual recipe sweep import
+
+Upload the original Recipes Tool sweep ZIP and PerfSpect ZIP to a private repository release. The release preserves the source archives independently of the 90-day Actions artifact retention. Do not upload credentials or sensitive data to public releases. Run **Manual Recipe Sweep Import** with the release tag and exact asset names. The runner need not match the benchmark hardware. It needs gh, Python 3 with venv, access to PyYAML, and the existing AIHub TLS and secret setup.
+
+The PerfSpect archive must contain one JSON report with a GPU section (the raw file is optional and preserved). Supply the historical vLLM version if neither archive contains `vllm-version.txt`. Docker image is optional. The importer never executes archived scripts. It supports random, unlimited-rate concurrency sweeps and selects the median output-throughput repetition per valid point. The original recommendation and all raw measurements are retained. Recipe attachment is disabled in the workflow until the AIHub hardware identifier is verified. The existing `scripts/upload_aihub.sh` is reused; enable upload only for results not already imported. A failed upload leaves the converted artifact available for inspection.
+
+The report includes concurrency candidates; parallel-layout and scheduler raw outputs are preserved but not rendered yet. Existing Xeon/XPU workflows are unchanged. Persistent dashboard indexing is a separate enhancement.
