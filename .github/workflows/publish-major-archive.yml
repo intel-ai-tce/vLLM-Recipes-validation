@@ -28,6 +28,8 @@ jobs:
         run: python3 scripts/archive/backfill_major.py --run-id "$RUN_ID"
       - name: Rebuild permanent index
         run: python3 scripts/archive/publish_major.py
+      - name: Render major Wiki pages
+        run: python3 scripts/archive/render_major_wiki.py major-archive-report/index.json major-archive-report/wiki
       - uses: actions/upload-artifact@v5
         with:
           name: major-archive-report
@@ -40,9 +42,29 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           git clone --single-branch --branch report "https://github.com/$GITHUB_REPOSITORY.git" "$work"
           mkdir -p "$work/major/archive"
-          cp major-archive-report/* "$work/major/archive/"
+          cp -r major-archive-report/. "$work/major/archive/"
           git -C "$work" add major/archive
           if ! git -C "$work" diff --cached --quiet; then
             git -C "$work" -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m 'Update major archive index'
             timeout 180 git -C "$work" push origin HEAD:report
+          fi
+      - name: Publish Wiki (optional)
+        env:
+          WIKI_TOKEN: ${{ secrets.MAJOR_WIKI_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WIKI_TOKEN" ]; then
+            echo 'Wiki token not configured; pages are available in report branch and workflow artifact.'
+            exit 0
+          fi
+          export GH_TOKEN="$WIKI_TOKEN" GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0="!gh auth git-credential"
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          timeout 180 git clone "https://github.com/$GITHUB_REPOSITORY.wiki.git" "$work"
+          cp major-archive-report/wiki/Major-*.md "$work/"
+          git -C "$work" add -- Major-*.md
+          if ! git -C "$work" diff --cached --quiet; then
+            git -C "$work" -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m 'Update major validation Wiki'
+            timeout 180 git -C "$work" push
           fi
