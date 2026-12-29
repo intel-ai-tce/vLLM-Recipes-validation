@@ -1,0 +1,88 @@
+name: Backfill Major Validation Archive
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Major validation platform
+        type: choice
+        options: [all, xeon6, xeon7, xpu]
+        default: all
+        required: true
+      source_repo:
+        description: Read Actions artifacts from this repository
+        type: string
+        default: intel-ai-tce/vLLM-Recipes-validation
+        required: true
+      target_repo:
+        description: Publish archive releases here
+        type: string
+        default: intel-sandbox/vLLM-Recipes-validation
+        required: true
+      limit:
+        description: Most recent N completed runs per platform (0 = all)
+        type: number
+        default: 10
+        required: true
+      dry_run:
+        description: Inventory only; do not create releases
+        type: boolean
+        default: true
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: major-archive-backfill-${{ inputs.target_repo }}
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: [self-hosted, linux, x64, xeon4, recipe-validation]
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check authentication and target access
+        env:
+          GH_TOKEN: ${{ secrets.MAJOR_ARCHIVE_TOKEN }}
+          TARGET_REPO: ${{ inputs.target_repo }}
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo 'MAJOR_ARCHIVE_TOKEN secret required'; exit 1; }
+          gh api "repos/$SOURCE_REPO" --jq '.full_name'
+          if [[ "$DRY_RUN" != true ]]; then
+            gh api "repos/$TARGET_REPO" --jq '.full_name'
+          fi
+      - name: Backfill Major artifacts
+        env:
+          GH_TOKEN: ${{ secrets.MAJOR_ARCHIVE_TOKEN }}
+          PLATFORM: ${{ inputs.platform }}
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          TARGET_REPO: ${{ inputs.target_repo }}
+          LIMIT: ${{ inputs.limit }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(--source-repo "$SOURCE_REPO" --target-repo "$TARGET_REPO"                 --platform "$PLATFORM" --limit "$LIMIT" --output major-archive-inventory.json)
+          if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
+          python3 scripts/archive/backfill_major.py "${args[@]}"
+          python3 - <<'PY'
+          import json,os
+          d=json.load(open('major-archive-inventory.json'))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('# Major validation archive inventory\n\n')
+              f.write('| Platform | Run | Artifact | State |\n|---|---|---|---|\n')
+              for r in d['records']:
+                  f.write(f"| {r['platform']} | {r['run_id']} | {r.get('artifact_name','—')} | {r['status']} |\n")
+          PY
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: major-archive-inventory-${{ github.run_id }}
+          path: major-archive-inventory.json
+          if-no-files-found: warn
+          retention-days: 90
