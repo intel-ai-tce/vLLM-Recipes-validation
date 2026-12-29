@@ -40,6 +40,12 @@ def compare(old_run, new_run, old, new, key, minor, major):
     for field in ('tensor_parallel_size', 'pipeline_parallel_size', 'data_parallel_size', 'dtype', 'quantization'):
         if (old.get('runtime') or {}).get(field) != (new.get('runtime') or {}).get(field):
             return None, 'Different runtime ' + field, ''
+    if old_run.get('platform') == 'xpu' or new_run.get('platform') == 'xpu':
+        for field in ('visible_gpus', 'effective'):
+            a_config = (old.get('parallelism_adjustment') or {}).get(field)
+            b_config = (new.get('parallelism_adjustment') or {}).get(field)
+            if not a_config or a_config != b_config:
+                return None, 'Different or missing XPU ' + field, ''
     delta = (b / a - 1) * 100
     if not math.isfinite(delta):
         return None, 'Invalid delta', ''
