@@ -1,0 +1,48 @@
+name: Publish Major Validation Archive
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Major Version Xeon 6 Recipe Validation, Major Version Xeon 7 Recipe Validation, Major Version Intel XPU Recipe Validation]
+    types: [completed]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: major-archive-backfill
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: [self-hosted, linux, x64, xeon4, recipe-validation]
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Archive completed validation
+        if: github.event_name == 'workflow_run'
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/archive/backfill_major.py --run-id "$RUN_ID"
+      - name: Rebuild permanent index
+        run: python3 scripts/archive/publish_major.py
+      - uses: actions/upload-artifact@v5
+        with:
+          name: major-archive-report
+          path: major-archive-report/
+      - name: Publish index to report branch
+        run: |
+          set -euo pipefail
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0="!gh auth git-credential"
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          git clone --single-branch --branch report "https://github.com/$GITHUB_REPOSITORY.git" "$work"
+          mkdir -p "$work/major/archive"
+          cp major-archive-report/* "$work/major/archive/"
+          git -C "$work" add major/archive
+          if ! git -C "$work" diff --cached --quiet; then
+            git -C "$work" -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m 'Update major archive index'
+            timeout 180 git -C "$work" push origin HEAD:report
+          fi
