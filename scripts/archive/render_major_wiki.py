@@ -105,8 +105,6 @@ def performance_matrix(records):
                 (table(['Model','Metric','Baseline','Current','Change','Status'], details) if details else 'No comparable regressions at the configured thresholds.') + '\n\n' +
                 ('### Not compared\n\n' + table(['Model','Metric','Reason'], skipped) if skipped else ''))
 
-    if len(records) > 1:
-        sections.append(comparison(len(records)-2, len(records)-1, 'Latest release regression summary'))
     for key, title in zip(METRICS, titles):
         rows = []
         for name in names:
@@ -121,6 +119,8 @@ def performance_matrix(records):
                 cells.append(label)
             rows.append([name, *cells])
         sections.append('## ' + title + '\n\n' + table(headers, rows))
+    if len(records) > 1:
+        sections.append(comparison(len(records)-2, len(records)-1, 'Latest release regression summary'))
     for j in range(1, len(records)-1):
         sections.append(comparison(j-1, j, 'Adjacent release comparison'))
     if len(records) > 2:
