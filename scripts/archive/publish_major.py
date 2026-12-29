@@ -7,6 +7,7 @@ import os
 import re
 import zipfile
 from pathlib import Path
+from major_version import version_image
 from backfill_major import gh, api, pages, WORKFLOWS, ARTIFACTS
 
 
@@ -72,13 +73,26 @@ def collect(repo):
             if not m:
                 continue
             rec = lookup.get((platform, int(m[1]), int(m[2])))
-            if rec is None or m[3] in rec['data']:
+            if rec is None:
+                # The Actions run may have aged out; retain branch-only history.
+                number, attempt = int(m[1]), int(m[2])
+                rec = {'platform': platform, 'run_id': None, 'attempt': attempt,
+                       'run_number': number, 'conclusion': 'Unknown',
+                       'run_url': f'https://github.com/{repo}/tree/{branch["commit"]["sha"]}/{path.rsplit("/", 1)[0]}',
+                       'sources': [], 'data': {}}
+                lookup[(platform, number, attempt)] = rec
+                records[(platform, f'history-{number}', attempt)] = rec
+            if m[3] in rec['data']:
                 continue
+            if m[3] == 'weekly-summary.json' and platform == 'xeon6':
+                match = re.fullmatch(r'validated-xeon6-(v\d+\.\d+\.\d+)', name)
+                if match:
+                    rec['branch_version'] = match[1]
             import base64
             raw = base64.b64decode(api(f"repos/{repo}/git/blobs/{item['sha']}")['content'])
             rec['data'][m[3]] = raw.decode(errors='replace') if m[3].endswith('.txt') else json.loads(raw)
             rec['sources'].append(f'https://github.com/{repo}/blob/{branch["commit"]["sha"]}/{path}')
-    return sorted(records.values(), key=lambda r: (r['platform'], -r['run_id'], -r['attempt']))
+    return sorted(records.values(), key=lambda r: (r['platform'], -int(r['run_number']), -r['attempt']))
 
 
 def cell(value):
@@ -91,7 +105,7 @@ def render(records, out):
     lines = ['# Major Version Validation', '', 'Workflow conclusion and model validation are independent. Missing summaries are not failures.', '', '| Platform | Run / attempt | Version / image | Workflow | Tested | Pass | Fail | Source |', '|---|---|---|---|---:|---:|---:|---|']
     for r in records:
         d = r['data']; s = d.get('weekly-summary.json', {}); m = d.get('major-run-metadata.json', {})
-        version = m.get('image_override') or m.get('vllm_image') or m.get('version') or m.get('requested_version')
+        version = ' / '.join(version_image(r))
         source = ' · '.join(f'[data {i+1}]({url})' for i,url in enumerate(r['sources'])) or 'Missing'
         lines.append('| '+' | '.join(map(cell,[r['platform'], f"[#{r['run_number']} / {r['attempt']}]({r['run_url']})",version,r['conclusion'],s.get('tested'),s.get('passed'),s.get('failed'),source]))+' |')
     (out/'Major-Validation.md').write_text('\n'.join(lines)+'\n')

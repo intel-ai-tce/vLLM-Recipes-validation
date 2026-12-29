@@ -4,7 +4,7 @@ The Publish Major Validation Archive workflow renders pages from index.json and
 stores them under report:major/archive/wiki/ and in the major-archive-report
 artifact. No extra token is needed for this part. Pages are generated for each
 platform, with history, compatibility, raw performance and non-pass outcomes.
-Unknown versions are not inferred. Performance is not a controlled comparison.
+Versions and images fall back to model runtime metadata; version-specific branch history is retained even when Actions runs are unavailable. Performance is not a controlled comparison.
 
 To publish to Wiki, enable Wiki and initialize its Home page in the current
 repository. GitHub's workflow token is not reliably supported for Wiki Git
