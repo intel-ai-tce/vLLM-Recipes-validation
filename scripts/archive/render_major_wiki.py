@@ -7,6 +7,7 @@ from collections import Counter
 import math
 import re
 from major_version import version_image
+from major_regression import compare, thresholds, value
 
 PLATFORMS = {'xeon6': 'Xeon 6', 'xeon7': 'Xeon 7', 'xpu': 'Intel XPU'}
 METRICS = ('output_throughput', 'p99_ttft_ms', 'p99_tpot_ms')
@@ -75,6 +76,66 @@ def history_row(r):
     return [run_label(r), *version_image(r), r.get('conclusion'), s.get('tested'), counts.get('PASS', 0) if s else None, counts.get('FAIL', 0) if s else None, sum(v for k,v in counts.items() if k not in ('PASS','FAIL')) if s else None, source(r), ' '.join(f'[data {j}]({u})' for j,u in enumerate(r.get('sources', []),1))]
 
 
+def performance_matrix(records):
+    """One row per model; use exactly the representative records supplied."""
+    minor, major = thresholds()
+    records = sorted(records, key=lambda r: tuple(map(int, re.findall(r'\d+', version(r))[:3])))
+    headers = ['Model'] + [f"{version(r)} (#{r['run_number']}/{r['attempt']})" for r in records]
+    by_run = [{m['model']: m for m in summary(r).get('models', [])} for r in records]
+    names = sorted({name for models in by_run for name in models})
+    titles = ('Output token throughput (tok/s) — higher is better', 'P99 TTFT (ms) — lower is better', 'P99 TPOT (ms) — lower is better')
+    sections = []
+    def result(i, j, name, key):
+        return compare(records[i], records[j], by_run[i].get(name), by_run[j].get(name), key, minor, major)
+
+    def comparison(i, j, title):
+        counts, details, skipped = [], [], []
+        for key in METRICS:
+            c = Counter()
+            for name in names:
+                delta, status, icon = result(i, j, name, key)
+                c[status if delta is not None else 'N/A'] += 1
+                if delta is None:
+                    skipped.append([name, key, status])
+                elif 'regression' in status:
+                    details.append([name, key, metric(by_run[i][name], key), metric(by_run[j][name], key), f'{delta:+.2f}%', icon + ' ' + status])
+            counts.append([key, c['Major regression'], c['Minor regression'], c['Stable'], c['Improvement'] + c['Significant improvement'], c['N/A']])
+        return ('## ' + title + ': ' + version(records[j]) + ' vs ' + version(records[i]) + '\n\n' +
+                table(['Metric','Major','Minor','Stable','Improved','N/A'], counts) + '\n\n' +
+                (table(['Model','Metric','Baseline','Current','Change','Status'], details) if details else 'No comparable regressions at the configured thresholds.') + '\n\n' +
+                ('### Not compared\n\n' + table(['Model','Metric','Reason'], skipped) if skipped else ''))
+
+    if len(records) > 1:
+        sections.append(comparison(len(records)-2, len(records)-1, 'Latest release regression summary'))
+    for key, title in zip(METRICS, titles):
+        rows = []
+        for name in names:
+            cells = []
+            for j, models in enumerate(by_run):
+                m = models.get(name)
+                v = value(m, key)
+                label = f'{v:.2f}' if v is not None else '—'
+                if j and v is not None:
+                    delta, status, icon = result(j-1, j, name, key)
+                    label += f' {icon} ({delta:+.2f}%)' if delta is not None else ' (N/A)'
+                cells.append(label)
+            rows.append([name, *cells])
+        sections.append('## ' + title + '\n\n' + table(headers, rows))
+    for j in range(1, len(records)-1):
+        sections.append(comparison(j-1, j, 'Adjacent release comparison'))
+    if len(records) > 2:
+        sections.append(comparison(0, len(records)-1, 'Cumulative comparison'))
+    note = (f'Observed performance changes: minor ≥ {minor:g}%, major ≥ {major:g}%. '
+            'Each cell compares against the immediately preceding available representative release. '
+            'Positive percentages mean higher measured values, not necessarily improvement. '
+            '🔴 Major regression; 🟠 minor regression; ⚪ stable; 🟢 improvement. '
+            '— means missing/non-pass metric; N/A means comparison unavailable. '
+            'Matching recorded workload, benchmark profile and CPU topology are required. Benchmark repeat counts may differ; see raw archive. '
+            'These are observational comparisons: TP, recipe, memory configuration and software changes may remain unverified. '
+            'P99 values are reported aggregates, not pooled percentiles. Counts are per metric, not unique models.')
+    return note + '\n\n' + '\n\n'.join(sections)
+
+
 def render(index, out):
     if index.get('schema_version') != 1:
         raise ValueError('Unsupported major archive schema')
@@ -89,6 +150,7 @@ def render(index, out):
         page = 'Major-' + platform
         overview.append([f'[{title}]({page})', len(rs), sum(bool(summary(r)) for r in rs), sum(source(r) == 'Original archive' for r in rs), sum(source(r) == 'Recovered history' for r in rs)])
         extra = ''
+        all_runs = rs
         if platform == 'xeon6':
             all_runs = rs
             rs = representative_xeon6(all_runs)
@@ -110,7 +172,19 @@ def render(index, out):
         write(page, f'# {title} major validation\n\n[Major validation overview](Major-Validation-Dashboard) · [Compatibility]({page}-Compatibility) · [Performance]({page}-Performance) · [Failures]({page}-Failures){extra}\n\n' + table(['Run / attempt','Version','Docker image','Workflow','Tested','Pass','Fail','Other','Source','Data'],history))
         write(page+'-Compatibility', '# Model compatibility\n\n[Back]('+page+')\n\nColumns are version and run / attempt. — means no model record.\n\n'+table(['Model']+[f"{version(r)} (#{r['run_number']}/{r['attempt']})" for r in rs], [[name]+[matrix[name].get(i,'—') for i in range(len(rs))] for name in models]))
         perf.sort(key=lambda row: row[0])
-        write(page+'-Performance', '# Model performance history\n\n[Back]('+page+')\n\nRaw reported aggregates; not a controlled regression comparison. Check hardware, GPU count, TP, recipe, workload and image before comparing. P99 values are reported aggregates, not pooled percentiles.\n\n'+table(['Model','Run','Runtime version','Image','Input','Output','Concurrency','Prompts','Output tok/s','P99 TTFT ms','P99 TPOT ms'],perf))
+        if platform == 'xeon6':
+            write(page+'-Performance', '# Model performance by release\n\n[Back]('+page+') · [Raw performance history]('+page+'-Performance-Raw)\n\n'+performance_matrix(rs))
+            raw = []
+            for r in all_runs:
+                for m in summary(r).get('models', []):
+                    if m.get('status') != 'PASS':
+                        continue
+                    w = m.get('workload') or {}; rt = m.get('runtime') or {}
+                    raw.append([m['model'], run_label(r), rt.get('vllm_version') or version(r), rt.get('image'), w.get('input_tokens'), w.get('output_tokens'), w.get('max_concurrency'), w.get('num_prompts'), *[metric(m,k) for k in METRICS]])
+            raw.sort(key=lambda row: row[0])
+            write(page+'-Performance-Raw', '# Raw model performance history\n\n[Back to release comparison]('+page+'-Performance)\n\nAll runs, including non-representative attempts.\n\n'+table(['Model','Run','Runtime version','Image','Input','Output','Concurrency','Prompts','Output tok/s','P99 TTFT ms','P99 TPOT ms'],raw))
+        else:
+            write(page+'-Performance', '# Model performance history\n\n[Back]('+page+')\n\nRaw reported aggregates; not a controlled regression comparison. Check hardware, GPU count, TP, recipe, workload and image before comparing. P99 values are reported aggregates, not pooled percentiles.\n\n'+table(['Model','Run','Runtime version','Image','Input','Output','Concurrency','Prompts','Output tok/s','P99 TTFT ms','P99 TPOT ms'],perf))
         write(page+'-Failures', '# Non-pass model outcomes\n\n[Back]('+page+')\n\n'+table(['Run','Model','Status','Reported error'],failures))
     write('Major-Validation-Dashboard', '# Major Version Validation\n\nMajor validation is the primary reporting area. Workflow conclusion and model status are independent.\n\n'+table(['Platform','Runs','Summaries','Original archives','Recovered history'],overview)+'\n\nSweep and weekly dashboards are planned separately.')
 
