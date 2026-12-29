@@ -6,9 +6,10 @@ validation runs, model reports, release comparisons, or the `report` branch.
 
 ## Ownership and destination
 
-- **Source code:** `intel-ai-tce/vLLM-Recipes-validation` (latest `main`).
-- **Default archive target:** `intel-sandbox/vLLM-Recipes-validation`.
-- Source and destination can be changed through workflow inputs.
+- The executing repository is both artifact source and archive destination.
+- GitHub Actions automatically supplies `GITHUB_REPOSITORY`; no repository
+  names or source/target inputs are required. Public and private repositories
+  maintain independent archives.
 - Original ZIP bytes are uploaded as monthly GitHub Release assets, not Git commits.
 - Each asset is identified by source workflow run ID, attempt and artifact ID.
 - Each ZIP also has a persistent per-artifact JSON sidecar with checksum, run
@@ -17,11 +18,11 @@ validation runs, model reports, release comparisons, or the `report` branch.
 
 ## Prerequisites
 
-Create `MAJOR_ARCHIVE_TOKEN` as a source-repository Actions secret, using a
-fine-grained PAT or equivalent token with **Actions read** on the source repo
-and **Contents write** on the target repo. Restrict repository access to the
-specific repos. The runner needs `gh` CLI, Python 3.10+, network access to
-both GitHub repos, and labels `self-hosted, linux, x64, xeon4, recipe-validation`.
+No custom PAT or repository secret is required in Actions. The built-in
+`GITHUB_TOKEN` uses `actions: read` and `contents: write`. Organization policy
+must permit these permissions. The runner needs `gh` CLI, Python 3.10+,
+network access to GitHub, and labels `self-hosted, linux, x64, xeon4,
+recipe-validation`.
 
 Do not make public releases of internal/private benchmark data. The destination
 repository visibility and release access policy must be approved before
@@ -36,7 +37,10 @@ setting `dry_run=false`.
 5. Re-run with `dry_run=false`; repeat for `xeon7` and `xpu`.
 6. Use `limit=0` for a full historical scan (can be expensive).
 
-Locally: `GH_TOKEN=... python3 scripts/archive/backfill_major.py --platform xpu --limit 20 --dry-run`.
+Locally, from the intended repository checkout with authenticated `gh`:
+`python3 scripts/archive/backfill_major.py --platform xpu --limit 20 --dry-run`.
+The script uses `GITHUB_REPOSITORY`, then `GH_REPO`, then `gh repo view`
+to resolve one repository for both reads and writes.
 
 ## Limitations / next patch
 
