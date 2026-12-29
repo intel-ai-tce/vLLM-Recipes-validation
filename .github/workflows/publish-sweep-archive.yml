@@ -1,0 +1,72 @@
+name: Publish Sweeping Results Archive
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Inventory only (no release or Wiki writes)
+        type: boolean
+        default: true
+  workflow_run:
+    workflows: [Intel Xeon Recipe Sweep, Intel XPU Recipe Sweep, Manual Recipe Sweep Import]
+    types: [completed]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: major-archive-backfill
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: [self-hosted, linux, x64, xeon4, recipe-validation]
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Archive and render sweep results
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=()
+          if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
+          python3 scripts/archive/publish_sweep.py "${args[@]}"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: sweep-archive-report
+          path: sweep-archive-report/
+      - name: Publish report branch
+        if: ${{ inputs.dry_run != true }}
+        run: |
+          set -euo pipefail
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0="!gh auth git-credential"
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          git clone --single-branch --branch report "https://github.com/$GITHUB_REPOSITORY.git" "$work"
+          mkdir -p "$work/sweep/archive"
+          cp -r sweep-archive-report/. "$work/sweep/archive/"
+          git -C "$work" add sweep/archive
+          if ! git -C "$work" diff --cached --quiet; then
+            git -C "$work" -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m 'Update sweep archive index'
+            timeout 180 git -C "$work" push origin HEAD:report
+          fi
+      - name: Publish Wiki (optional)
+        if: ${{ inputs.dry_run != true }}
+        env:
+          WIKI_TOKEN: ${{ secrets.MAJOR_WIKI_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$WIKI_TOKEN" ]]; then echo 'Wiki token not configured'; exit 0; fi
+          export GH_TOKEN="$WIKI_TOKEN" GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0="!gh auth git-credential"
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          timeout 180 git clone "https://github.com/$GITHUB_REPOSITORY.wiki.git" "$work"
+          cp sweep-archive-report/wiki/Sweep-*.md "$work/"
+          git -C "$work" add -- Sweep-*.md
+          if ! git -C "$work" diff --cached --quiet; then
+            git -C "$work" -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m 'Update sweep Wiki'
+            timeout 180 git -C "$work" push
+          fi
