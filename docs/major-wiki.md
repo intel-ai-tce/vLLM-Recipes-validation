@@ -15,3 +15,12 @@ this secret the workflow skips Wiki push; copy pages manually instead.
 The workflow only copies generated Major-*.md pages and never replaces Home
 or _Sidebar. Add a link to Major-Validation-Dashboard from Home once.
 Review the data before enabling publication on a public repository.
+
+Xeon 6 release pages (history, compatibility, performance and failures) use
+one representative run per numeric release. A run must have a summary matching
+the discovered catalog exactly; explicit single-model and image-override runs
+are excluded. Prefer workflow success, then the newest run number and attempt.
+Model failures do not disqualify a complete run. Major-xeon6-All-Runs retains
+all execution records; the archive index and overview coverage counts remain
+unfiltered. Xeon 7 and XPU selection is unchanged. Missing catalog evidence
+means a run is shown only in All Runs, not the release comparison.

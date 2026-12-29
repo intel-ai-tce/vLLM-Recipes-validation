@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from collections import Counter
 import math
+import re
 from major_version import version_image
 
 PLATFORMS = {'xeon6': 'Xeon 6', 'xeon7': 'Xeon 7', 'xpu': 'Intel XPU'}
@@ -41,6 +42,39 @@ def metric(m, key):
     return f'{v:.2f}' if isinstance(v, (int, float)) and math.isfinite(v) else '—'
 
 
+def representative_xeon6(records):
+    """Select complete official release runs, preferring workflow success."""
+    selected = {}
+    for r in records:
+        v = re.fullmatch(r'v?(\d+\.\d+\.\d+)(?:\+cpu)?', str(version(r)))
+        if not v:
+            continue
+        data = r['data']
+        meta = data.get('major-run-metadata.json') or {}
+        if meta.get('model') or meta.get('test_model') or meta.get('image_override'):
+            continue
+        s = summary(r)
+        models = s.get('models') or []
+        names = {m.get('model') for m in models}
+        catalog = (data.get('discovery.json') or {}).get('models') or []
+        expected = {m.get('hf_id') for m in catalog}
+        if not expected or None in expected or names != expected or len(models) != len(names):
+            continue
+        if s.get('tested') != len(models) or any(not m.get('status') for m in models):
+            continue
+        key = tuple(map(int, v[1].split('.')))
+        rank = (r.get('conclusion') == 'success', int(r['run_number']), int(r['attempt']))
+        if key not in selected or rank > selected[key][0]:
+            selected[key] = (rank, r)
+    return [selected[k][1] for k in sorted(selected, reverse=True)]
+
+
+def history_row(r):
+    s = summary(r)
+    counts = Counter(str(m.get('status', 'UNKNOWN')) for m in s.get('models', []))
+    return [run_label(r), *version_image(r), r.get('conclusion'), s.get('tested'), counts.get('PASS', 0) if s else None, counts.get('FAIL', 0) if s else None, sum(v for k,v in counts.items() if k not in ('PASS','FAIL')) if s else None, source(r), ' '.join(f'[data {j}]({u})' for j,u in enumerate(r.get('sources', []),1))]
+
+
 def render(index, out):
     if index.get('schema_version') != 1:
         raise ValueError('Unsupported major archive schema')
@@ -54,13 +88,18 @@ def render(index, out):
         rs.sort(key=lambda r: (int(r['run_number']), int(r['attempt'])), reverse=True)
         page = 'Major-' + platform
         overview.append([f'[{title}]({page})', len(rs), sum(bool(summary(r)) for r in rs), sum(source(r) == 'Original archive' for r in rs), sum(source(r) == 'Recovered history' for r in rs)])
+        extra = ''
+        if platform == 'xeon6':
+            all_runs = rs
+            rs = representative_xeon6(all_runs)
+            write(page+'-All-Runs', '# Xeon 6 all validation runs\n\n[Back]('+page+')\n\n'+table(['Run / attempt','Version','Docker image','Workflow','Tested','Pass','Fail','Other','Source','Data'], [history_row(r) for r in all_runs]))
+            extra = f' · [All runs]({page}-All-Runs)\n\nOne representative full-catalog run per release; successful workflows preferred, then latest run/attempt. Unverified or incomplete runs remain in All runs. Selected {len(rs)} of {len(all_runs)} runs.'
         history, failures, perf = [], [], []
         models = sorted({m['model'] for r in rs for m in summary(r).get('models', [])})
         matrix = {name: {} for name in models}
         for i, r in enumerate(rs):
             s = summary(r)
-            counts = Counter(str(m.get('status', 'UNKNOWN')) for m in s.get('models', []))
-            history.append([run_label(r), *version_image(r), r.get('conclusion'), s.get('tested'), counts.get('PASS', 0) if s else None, counts.get('FAIL', 0) if s else None, sum(v for k,v in counts.items() if k not in ('PASS','FAIL')) if s else None, source(r), ' '.join(f'[data {j}]({u})' for j,u in enumerate(r.get('sources', []),1))])
+            history.append(history_row(r))
             for m in s.get('models', []):
                 status = m.get('status', 'UNKNOWN'); matrix[m['model']][i] = status
                 w = m.get('workload') or {}; rt = m.get('runtime') or {}
@@ -68,8 +107,8 @@ def render(index, out):
                     failures.append([run_label(r), m['model'], status, str(m.get('error') or '')[:500]])
                 else:
                     perf.append([m['model'], run_label(r), rt.get('vllm_version') or version(r), rt.get('image'), w.get('input_tokens'), w.get('output_tokens'), w.get('max_concurrency'), w.get('num_prompts'), *[metric(m,k) for k in METRICS]])
-        write(page, f'# {title} major validation\n\n[Major validation overview](Major-Validation-Dashboard) · [Compatibility]({page}-Compatibility) · [Performance]({page}-Performance) · [Failures]({page}-Failures)\n\n' + table(['Run / attempt','Version','Docker image','Workflow','Tested','Pass','Fail','Other','Source','Data'],history))
-        write(page+'-Compatibility', '# Model compatibility\n\n[Back]('+page+')\n\nColumns are run / attempt, newest first. — means no model record.\n\n'+table(['Model']+[f"{version(r)} (#{r['run_number']}/{r['attempt']})" for r in rs], [[name]+[matrix[name].get(i,'—') for i in range(len(rs))] for name in models]))
+        write(page, f'# {title} major validation\n\n[Major validation overview](Major-Validation-Dashboard) · [Compatibility]({page}-Compatibility) · [Performance]({page}-Performance) · [Failures]({page}-Failures){extra}\n\n' + table(['Run / attempt','Version','Docker image','Workflow','Tested','Pass','Fail','Other','Source','Data'],history))
+        write(page+'-Compatibility', '# Model compatibility\n\n[Back]('+page+')\n\nColumns are version and run / attempt. — means no model record.\n\n'+table(['Model']+[f"{version(r)} (#{r['run_number']}/{r['attempt']})" for r in rs], [[name]+[matrix[name].get(i,'—') for i in range(len(rs))] for name in models]))
         perf.sort(key=lambda row: row[0])
         write(page+'-Performance', '# Model performance history\n\n[Back]('+page+')\n\nRaw reported aggregates; not a controlled regression comparison. Check hardware, GPU count, TP, recipe, workload and image before comparing. P99 values are reported aggregates, not pooled percentiles.\n\n'+table(['Model','Run','Runtime version','Image','Input','Output','Concurrency','Prompts','Output tok/s','P99 TTFT ms','P99 TPOT ms'],perf))
         write(page+'-Failures', '# Non-pass model outcomes\n\n[Back]('+page+')\n\n'+table(['Run','Model','Status','Reported error'],failures))
