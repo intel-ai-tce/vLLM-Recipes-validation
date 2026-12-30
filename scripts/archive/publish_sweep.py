@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -90,21 +91,35 @@ def slug(s):
     return re.sub(r'[^a-zA-Z0-9_-]+','-',s)[:65]+'-'+hashlib.sha256(s.encode()).hexdigest()[:10]
 
 
+def has_valid_performance(r):
+    # Require a measured, positive throughput; reject malformed latency values
+    # when present. Older artifacts may omit latency aggregates.
+    def positive(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0
+    return positive(r.get('mean_output_throughput')) and all(
+        r.get(k) is None or positive(r[k])
+        for k in ('mean_p99_ttft_ms', 'mean_p99_tpot_ms'))
+
+
 def render(records, out):
     wiki=out/'wiki'; wiki.mkdir(parents=True,exist_ok=True)
     def write(name, body): (wiki/(name+'.md')).write_text(body+'\n',encoding='utf-8')
     groups=defaultdict(list)
     unresolved=[]
+    excluded=0
     for r in records:
+        if not has_valid_performance(r):
+            excluded += 1
+            continue
         if not all(r.get(k) and r.get(k) != 'Unknown' for k in ('hardware','model','input_tokens','output_tokens')): unresolved.append(r)
         else: groups[r['hardware']].append(r)
     overview=[]
-    headers=['Model','Input','Output','vLLM','Version source','GPUs','Run / attempt','Workflow','Stage / status','TP','DP','PP','Concurrency','Max seqs','Max batched tokens','Max model len','GPU memory utilization','Reserved CPUs','Output tok/s','P99 TTFT ms','P99 TPOT ms','TTFT SLA ms','TPOT SLA ms','Original report / data']
+    headers=['Model','Input','Output','TP','DP','PP','Concurrency','Max seqs','Max batched tokens','Max model len','GPU memory utilization','Reserved CPUs','Output tok/s','P99 TTFT ms','P99 TPOT ms','TTFT SLA ms','TPOT SLA ms','Stage / status','vLLM','Version source','GPUs','Run / attempt','Workflow','Original report / data']
     def row(r):
         links=' · '.join(f'[{label}]({r[k]})' for k,label in [('html_url','HTML'),('summary_url','Summary'),('archive_url','ZIP')] if r.get(k)) or r.get('archive_status','Missing')
         if os.getenv('SWEEP_PAGES_BASE_URL') and r.get('html_url'):
             links=f"[View HTML]({os.environ['SWEEP_PAGES_BASE_URL'].rstrip('/')}/sweep/{r['artifact_id']}.html) · "+links
-        return [r.get(k) for k in ('model','input_tokens','output_tokens','version','version_source','gpus')]+[f"[#{r['run_number']}/{r['attempt']}]({r['run_url']})",r.get('conclusion'),f"{r.get('result_stage') or '—'} / {r.get('recommendation_status') or '—'}"]+[r.get(k) for k in ('tensor_parallel_size','data_parallel_size','pipeline_parallel_size','max_concurrency','max_num_seqs','max_num_batched_tokens','max_model_len','gpu_memory_utilization','reserved_cpu','mean_output_throughput','mean_p99_ttft_ms','mean_p99_tpot_ms','ttft_sla_ms','tpot_sla_ms')]+[links]
+        return [r.get(k) for k in ('model','input_tokens','output_tokens','tensor_parallel_size','data_parallel_size','pipeline_parallel_size','max_concurrency','max_num_seqs','max_num_batched_tokens','max_model_len','gpu_memory_utilization','reserved_cpu','mean_output_throughput','mean_p99_ttft_ms','mean_p99_tpot_ms','ttft_sla_ms','tpot_sla_ms')]+[f"{r.get('result_stage') or '—'} / {r.get('recommendation_status') or '—'}"]+[r.get(k) for k in ('version','version_source','gpus')]+[f"[#{r['run_number']}/{r['attempt']}]({r['run_url']})",r.get('conclusion'),links]
     for hw, rs in sorted(groups.items()):
         page='Sweep-'+slug(hw); models=defaultdict(list)
         for r in rs: models[r.get('model') or 'Unknown'].append(r)
@@ -118,7 +133,7 @@ def render(records, out):
             for r in runs: workloads[(r.get('input_tokens'),r.get('output_tokens'))].append(r)
             write(mp,f'# {hw} / {model}\n\n[Back]({page})\n\n'+'\n\n'.join(f'## {i or "Unknown"} / {o or "Unknown"}\n\n'+table(headers,[row(r) for r in rr]) for (i,o),rr in workloads.items()))
         write(page,f'# {hw} sweep results\n\n[Dashboard](Sweep-Results-Dashboard)\n\n'+'\n\n'.join(sections))
-    write('Sweep-Results-Dashboard','# Sweeping Results Dashboard\n\n[Major validation](Major-Validation-Dashboard)\n\nAll recorded attempts; missing values are not inferred. Metrics are reported stage aggregates, not pooled percentiles. HTML reports are original downloads; ZIPs preserve raw data.\n\n'+table(['Hardware','Models','Model / IO configurations','Records','Archived'],overview)+'\n\n## Unresolved / incomplete runs\n\n'+table(['Hardware',*headers],[ [r.get('hardware'),*row(r)] for r in unresolved]))
+    write('Sweep-Results-Dashboard','# Sweeping Results Dashboard\n\n[Major validation](Major-Validation-Dashboard)\n\nOnly runs with valid measured throughput are shown; missing values are not inferred. Metrics are reported stage aggregates, not pooled percentiles. HTML reports are original downloads; ZIPs preserve raw data.\n\n'+table(['Hardware','Models','Model / IO configurations','Records','Archived'],overview)+f'\n\nExcluded {excluded} runs without valid performance; {len(unresolved)} additional runs lack workload identity. All records remain in the archive index.')
     (out/'index.json').write_text(json.dumps({'schema_version':1,'records':records},indent=2)+'\n')
 
 
