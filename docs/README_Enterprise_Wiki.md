@@ -17,3 +17,13 @@ for all three platforms. Only main is permitted. The Wiki clone uses the
 workflow token; if access is denied, configure approved Wiki read access.
 Pages are managed exclusively by the publisher; manual edits are unsupported.
 No deletions, attachments, or scheduled triggers are implemented in this phase.
+
+## Phase 3: Sweeping results
+
+Run `sweep-plan` and then `sweep-sync`. Both modes include all hardware
+listed in Sweep-Results-Dashboard; the major platform input is ignored.
+Hardware and model pages are discovered from the generated dashboard and
+hardware page links. IO sizes remain sections of model pages. Original
+HTML, summary and ZIP links are retained; charts and HTML are not copied
+or embedded. Access to original GitHub reports is still required.
+Only reachable pages are published; removed pages are not deleted.
