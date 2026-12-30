@@ -8,3 +8,12 @@ Run Enterprise Wiki Sync manually with mode `check` first, then `write-test`
  twice to verify creation and update. The test page is retained for inspection;
  no existing report pages are modified. Do not run from untrusted branches.
  The workflow is independent of benchmark workflows and does not publish reports yet.
+
+## Phase 2: Major validation
+
+Run `major-plan` with platform `xeon6`, then `major-sync` after reviewing
+planned changes. Repeat to verify unchanged pages are skipped. Select `all`
+for all three platforms. Only main is permitted. The Wiki clone uses the
+workflow token; if access is denied, configure approved Wiki read access.
+Pages are managed exclusively by the publisher; manual edits are unsupported.
+No deletions, attachments, or scheduled triggers are implemented in this phase.
