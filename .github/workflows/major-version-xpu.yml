@@ -194,7 +194,8 @@ jobs:
           retention-days: 90
 
       - name: Publish release-specific catalog
-        if: always() && steps.test.outcome != 'skipped'
+        if: ${{ always() && steps.test.outcome != 'skipped' && !cancelled() }}
+        timeout-minutes: 40
         run: ./scripts/publish_validated.sh
 
       - name: Cleanup isolated scratch

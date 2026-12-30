@@ -347,7 +347,8 @@ jobs:
           retention-days: 90
 
       - name: Publish latest known-good catalog
-        if: always()
+        if: ${{ always() && !cancelled() }}
+        timeout-minutes: 40
         run: ./scripts/publish_validated.sh
 
       - name: Cleanup isolated scratch and Docker disk usage

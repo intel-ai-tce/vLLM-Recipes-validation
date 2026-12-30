@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Never wait for interactive credentials on a self-hosted runner.
+export GIT_TERMINAL_PROMPT=0
+export GCM_INTERACTIVE=Never
+GIT_PUSH_TIMEOUT=${GIT_PUSH_TIMEOUT:-600}
+GIT_PUSH_MAX_ATTEMPTS=${GIT_PUSH_MAX_ATTEMPTS:-3}
+GIT_PUSH_RETRY_DELAY=${GIT_PUSH_RETRY_DELAY:-15}
+for value in "$GIT_PUSH_TIMEOUT" "$GIT_PUSH_MAX_ATTEMPTS" "$GIT_PUSH_RETRY_DELAY"; do
+  if [[ ! "$value" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Invalid publication timeout/retry setting: $value" >&2
+    exit 2
+  fi
+done
+
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 HARDWARE=${HARDWARE:-xeon6}
 BRANCH=${VALIDATED_BRANCH:-validated-$HARDWARE}
@@ -76,6 +89,27 @@ fi
 
 git -C "$PUB" -c user.name='Recipe Validation Bot' \
   -c user.email='recipe-validation@users.noreply.github.com' \
-  commit -m "Update $HARDWARE validation ${VALIDATION_RUN_ID:-run}"
-git -C "$PUB" push origin "HEAD:$BRANCH"
+  commit --quiet -m "Update $HARDWARE validation ${VALIDATION_RUN_ID:-run}"
+echo "Publishing $BRANCH commit $(git -C "$PUB" rev-parse HEAD) at $(date -Is)"
+push_rc=1
+for ((attempt=1; attempt<=GIT_PUSH_MAX_ATTEMPTS; attempt++)); do
+  echo "Git push attempt $attempt/$GIT_PUSH_MAX_ATTEMPTS at $(date -Is)"
+  if timeout --kill-after=30s "${GIT_PUSH_TIMEOUT}s" \
+      git -C "$PUB" -c credential.helper= \
+      -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=120 \
+      push --progress origin "HEAD:$BRANCH"; then
+    push_rc=0
+    break
+  else
+    push_rc=$?
+    echo "::warning::Git push attempt $attempt failed (exit $push_rc)"
+  fi
+  if (( attempt < GIT_PUSH_MAX_ATTEMPTS )); then
+    sleep "$GIT_PUSH_RETRY_DELAY"
+  fi
+done
+if (( push_rc != 0 )); then
+  echo "::error::Catalog publication failed; previously uploaded artifacts are retained"
+  exit "$push_rc"
+fi
 echo "Published validated catalog and $HISTORY_REL to $BRANCH"
