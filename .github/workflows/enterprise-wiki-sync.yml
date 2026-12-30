@@ -1,0 +1,36 @@
+name: Enterprise Wiki Sync
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Internal runner hardware
+        type: choice
+        options: [xeon4, xeon6]
+        default: xeon4
+      mode:
+        description: Read-only API check or explicit child-page creation test
+        type: choice
+        options: [check, write-test]
+        default: check
+permissions:
+  contents: read
+concurrency:
+  group: enterprise-wiki-sync
+  cancel-in-progress: false
+jobs:
+  check:
+    if: ${{ vars.ENTERPRISE_WIKI_SYNC_ENABLED == 'true' }}
+    runs-on: [self-hosted, linux, x64, '${{ inputs.runner }}', recipe-validation]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check Enterprise Wiki API
+        env:
+          CONFLUENCE_URL: ${{ vars.CONFLUENCE_URL }}
+          CONFLUENCE_SPACE_KEY: ${{ vars.CONFLUENCE_SPACE_KEY }}
+          CONFLUENCE_PARENT_PAGE_ID: ${{ vars.CONFLUENCE_PARENT_PAGE_ID }}
+          CONFLUENCE_TOKEN: ${{ secrets.CONFLUENCE_TOKEN }}
+          MODE: ${{ inputs.mode }}
+        run: python3 scripts/archive/check_enterprise_wiki.py "$MODE"
