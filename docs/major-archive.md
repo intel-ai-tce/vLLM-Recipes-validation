@@ -30,7 +30,9 @@ setting `dry_run=false`.
 
 ## Execution
 
-1. Run Actions → **Backfill Major Validation Archive**.
+The unified workflow defaults to platform=all, limit=0, and dry_run=false. Select dry_run=true for inventory only.
+
+1. Run Actions → **Publish Major Validation Archive**.
 2. Keep `dry_run=true` and initially choose `platform=xeon6`, `limit=10`.
 3. Download/review `major-archive-inventory.json` from the workflow run.
 4. Confirm intended destination and data classification.
@@ -57,7 +59,7 @@ repo administrators can replace/delete assets.
 
 ## Permanent index (Patch 2)
 
-Run **Publish Major Validation Archive** manually after backfill. It rebuilds
+The unified workflow automatically publishes after backfill. It rebuilds
 `report:major/archive/index.json` and `Major-Validation.md` from release ZIPs,
 checks SHA-256 against sidecars, and recovers matching historical summary files
 from validated branches. Missing runs remain visible. The report branch must
