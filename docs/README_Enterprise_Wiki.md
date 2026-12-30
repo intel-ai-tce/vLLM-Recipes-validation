@@ -16,7 +16,7 @@ planned changes. Repeat to verify unchanged pages are skipped. Select `all`
 for all three platforms. Only main is permitted. The Wiki clone uses the
 workflow token; if access is denied, configure approved Wiki read access.
 Pages are managed exclusively by the publisher; manual edits are unsupported.
-No deletions, attachments, or scheduled triggers are implemented in this phase.
+No deletions or attachments are implemented.
 
 ## Phase 3: Sweeping results
 
@@ -27,3 +27,18 @@ hardware page links. IO sizes remain sections of model pages. Original
 HTML, summary and ZIP links are retained; charts and HTML are not copied
 or embedded. Access to original GitHub reports is still required.
 Only reachable pages are published; removed pages are not deleted.
+
+## Phase 4: Automatic synchronization
+
+Successful non-dry-run Wiki publication dispatches Enterprise Wiki Sync with
+`all-sync` using the repository workflow token (actions: write). Both areas
+are synchronized from one Wiki checkout, so coalesced pending runs do not
+lose updates to either area. Dispatch failure is a warning, not an archive
+failure. A daily recovery run at 11:23 UTC also uses `all-sync`. Scheduled
+runs use Xeon4. The existing ENTERPRISE_WIKI_SYNC_ENABLED variable gates
+both dispatch and synchronization. Manual modes remain available.
+
+A failed major publication does not prevent the sweep step from attempting
+publication if Wiki checkout succeeded; the overall run still fails.
+No separate plan is needed. Review failed Enterprise Wiki Sync runs and
+rerun them after resolving the cause. No new secrets are required.

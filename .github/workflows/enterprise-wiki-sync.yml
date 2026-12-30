@@ -1,5 +1,7 @@
 name: Enterprise Wiki Sync
 on:
+  schedule:
+    - cron: "23 11 * * *"
   workflow_dispatch:
     inputs:
       runner:
@@ -15,7 +17,7 @@ on:
       mode:
         description: API check or report publication
         type: choice
-        options: [check, write-test, major-plan, major-sync, sweep-plan, sweep-sync]
+        options: [check, write-test, major-plan, major-sync, sweep-plan, sweep-sync, all-sync]
         default: check
 permissions:
   contents: read
@@ -25,8 +27,10 @@ concurrency:
 jobs:
   check:
     if: ${{ vars.ENTERPRISE_WIKI_SYNC_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
-    runs-on: [self-hosted, linux, x64, '${{ inputs.runner }}', recipe-validation]
-    timeout-minutes: 45
+    runs-on: [self-hosted, linux, x64, "${{ inputs.runner || 'xeon4' }}", recipe-validation]
+    timeout-minutes: 90
+    env:
+      SYNC_MODE: ${{ inputs.mode || 'all-sync' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -41,30 +45,31 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: python3 scripts/archive/check_enterprise_wiki.py "$MODE"
       - name: Checkout GitHub Wiki
-        if: ${{ startsWith(inputs.mode, 'major-') || startsWith(inputs.mode, 'sweep-') }}
+        id: wiki
+        if: ${{ startsWith(env.SYNC_MODE, 'major-') || startsWith(env.SYNC_MODE, 'sweep-') || env.SYNC_MODE == 'all-sync' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           rm -rf -- wiki-source
           git -c credential.helper= -c 'credential.helper=!gh auth git-credential' clone --depth 1 "https://github.com/${GITHUB_REPOSITORY}.wiki.git" wiki-source
       - name: Publish major validation
-        if: ${{ startsWith(inputs.mode, 'major-') }}
+        if: ${{ startsWith(env.SYNC_MODE, 'major-') || env.SYNC_MODE == 'all-sync' }}
         env:
           CONFLUENCE_URL: ${{ vars.CONFLUENCE_URL }}
           CONFLUENCE_SPACE_KEY: ${{ vars.CONFLUENCE_SPACE_KEY }}
           CONFLUENCE_PARENT_PAGE_ID: ${{ vars.CONFLUENCE_PARENT_PAGE_ID }}
           CONFLUENCE_TOKEN: ${{ secrets.CONFLUENCE_TOKEN }}
-          MODE: ${{ inputs.mode }}
-          PLATFORM: ${{ inputs.platform }}
+          MODE: ${{ env.SYNC_MODE == 'all-sync' && 'major-sync' || env.SYNC_MODE }}
+          PLATFORM: ${{ env.SYNC_MODE == 'all-sync' && 'all' || inputs.platform }}
           SOURCE_REPO: ${{ github.repository }}
         run: python3 scripts/archive/sync_enterprise_wiki.py wiki-source "$PLATFORM" "$MODE"
       - name: Publish sweeping results
-        if: ${{ startsWith(inputs.mode, 'sweep-') }}
+        if: ${{ !cancelled() && (startsWith(env.SYNC_MODE, 'sweep-') || env.SYNC_MODE == 'all-sync') && steps.wiki.outcome == 'success' }}
         env:
           CONFLUENCE_URL: ${{ vars.CONFLUENCE_URL }}
           CONFLUENCE_SPACE_KEY: ${{ vars.CONFLUENCE_SPACE_KEY }}
           CONFLUENCE_PARENT_PAGE_ID: ${{ vars.CONFLUENCE_PARENT_PAGE_ID }}
           CONFLUENCE_TOKEN: ${{ secrets.CONFLUENCE_TOKEN }}
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ env.SYNC_MODE == 'all-sync' && 'sweep-sync' || env.SYNC_MODE }}
           SOURCE_REPO: ${{ github.repository }}
         run: python3 scripts/archive/sync_sweep_enterprise_wiki.py wiki-source "$MODE"

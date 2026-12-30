@@ -10,7 +10,7 @@ on:
     workflows: [Intel Xeon Recipe Sweep, Intel XPU Recipe Sweep, Manual Recipe Sweep Import]
     types: [completed]
 permissions:
-  actions: read
+  actions: write
   contents: write
 concurrency:
   group: major-archive-backfill
@@ -57,6 +57,8 @@ jobs:
         if: ${{ inputs.dry_run != true }}
         env:
           WIKI_TOKEN: ${{ secrets.MAJOR_WIKI_TOKEN }}
+          SYNC_ENABLED: ${{ vars.ENTERPRISE_WIKI_SYNC_ENABLED }}
+          SYNC_DISPATCH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [[ -z "$WIKI_TOKEN" ]]; then echo 'Wiki token not configured'; exit 0; fi
@@ -71,4 +73,10 @@ jobs:
           if ! git -C "$work" diff --cached --quiet; then
             git -C "$work" -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m 'Update sweep Wiki'
             timeout 180 git -C "$work" push
+          fi
+          if [[ "$SYNC_ENABLED" == true && "$GITHUB_REF" == refs/heads/main ]]; then
+            if ! GH_TOKEN="$SYNC_DISPATCH_TOKEN" gh workflow run enterprise-wiki-sync.yml \
+                --repo "$GITHUB_REPOSITORY" --ref main -f runner=xeon4 -f mode=all-sync; then
+              echo '::warning::Enterprise Wiki dispatch failed; daily recovery will retry synchronization.'
+            fi
           fi
