@@ -1,0 +1,34 @@
+name: Publish Sweep HTML Pages
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Publish Sweeping Results Archive]
+    types: [completed]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: sweep-pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: ${{ vars.SWEEP_PAGES_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success') }}
+    runs-on: [self-hosted, linux, x64, xeon4, recipe-validation]
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Prepare archived HTML only
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/sweep/archive/index.json?ref=report" -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/sweep-pages-index.json"
+          python3 scripts/archive/build_sweep_pages.py "$RUNNER_TEMP/sweep-pages-index.json" "$RUNNER_TEMP/sweep-pages-site"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/sweep-pages-site
+      - uses: actions/deploy-pages@v4
+        id: deploy

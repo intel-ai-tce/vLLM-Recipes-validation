@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 360
     env:
       GH_TOKEN: ${{ github.token }}
+      SWEEP_PAGES_BASE_URL: ${{ vars.SWEEP_PAGES_BASE_URL }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -30,7 +31,7 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          args=()
+          args=(--reindex)
           if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
           python3 scripts/archive/publish_sweep.py "${args[@]}"
       - uses: actions/upload-artifact@v5
@@ -65,7 +66,8 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           timeout 180 git clone "https://github.com/$GITHUB_REPOSITORY.wiki.git" "$work"
           cp sweep-archive-report/wiki/Sweep-*.md "$work/"
-          git -C "$work" add -- Sweep-*.md
+          python3 scripts/archive/render_portal.py "$work"
+          git -C "$work" add -- Sweep-*.md Home.md
           if ! git -C "$work" diff --cached --quiet; then
             git -C "$work" -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m 'Update sweep Wiki'
             timeout 180 git -C "$work" push

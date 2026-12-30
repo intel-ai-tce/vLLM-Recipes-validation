@@ -187,6 +187,7 @@ docker run --rm \
     set -euo pipefail
 
     mkdir -p "$HOME"
+    vllm --version > /output/vllm-version.txt 2>&1 || true
 
     # The container runs as the GitHub runner UID/GID, so bind-mounted sweep
     # output and the Hugging Face cache remain accessible to the host runner.

@@ -63,7 +63,8 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           timeout 180 git clone "https://github.com/$GITHUB_REPOSITORY.wiki.git" "$work"
           cp major-archive-report/wiki/Major-*.md "$work/"
-          git -C "$work" add -- Major-*.md
+          python3 scripts/archive/render_portal.py "$work"
+          git -C "$work" add -- Major-*.md Home.md
           if ! git -C "$work" diff --cached --quiet; then
             git -C "$work" -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m 'Update major validation Wiki'
             timeout 180 git -C "$work" push
