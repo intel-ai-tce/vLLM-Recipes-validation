@@ -5,7 +5,7 @@ on:
       dry_run:
         description: Inventory only (no release or Wiki writes)
         type: boolean
-        default: true
+        default: false
   workflow_run:
     workflows: [Intel Xeon Recipe Sweep, Intel XPU Recipe Sweep, Manual Recipe Sweep Import]
     types: [completed]
