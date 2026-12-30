@@ -42,3 +42,15 @@ A failed major publication does not prevent the sweep step from attempting
 publication if Wiki checkout succeeded; the overall run still fails.
 No separate plan is needed. Review failed Enterprise Wiki Sync runs and
 rerun them after resolving the cause. No new secrets are required.
+
+## Phase 4B: Unified parent portal
+
+Run `portal-plan` to validate Home.md and its published destinations without
+writing. Set `ENTERPRISE_WIKI_PORTAL_ENABLED=true` to permit `portal-sync`
+and the portal step at the end of successful `all-sync` runs. The master
+switch still applies. The portal uses the configured parent page ID, appends
+one managed section on first publication, and preserves surrounding storage
+content. Do not edit the managed section or its BEGIN/END paragraphs.
+If Confluence normalizes those boundaries unexpectedly, publication stops;
+inspect the storage format before retrying. Disabling the portal switch leaves
+existing content in place. Review the parent page history after first sync.

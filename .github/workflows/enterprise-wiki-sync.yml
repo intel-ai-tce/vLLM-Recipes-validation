@@ -17,7 +17,7 @@ on:
       mode:
         description: API check or report publication
         type: choice
-        options: [check, write-test, major-plan, major-sync, sweep-plan, sweep-sync, all-sync]
+        options: [check, write-test, major-plan, major-sync, sweep-plan, sweep-sync, all-sync, portal-plan, portal-sync]
         default: check
 permissions:
   contents: read
@@ -46,7 +46,7 @@ jobs:
         run: python3 scripts/archive/check_enterprise_wiki.py "$MODE"
       - name: Checkout GitHub Wiki
         id: wiki
-        if: ${{ startsWith(env.SYNC_MODE, 'major-') || startsWith(env.SYNC_MODE, 'sweep-') || env.SYNC_MODE == 'all-sync' }}
+        if: ${{ startsWith(env.SYNC_MODE, 'major-') || startsWith(env.SYNC_MODE, 'sweep-') || env.SYNC_MODE == 'all-sync' || startsWith(env.SYNC_MODE, 'portal-') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -73,3 +73,13 @@ jobs:
           MODE: ${{ env.SYNC_MODE == 'all-sync' && 'sweep-sync' || env.SYNC_MODE }}
           SOURCE_REPO: ${{ github.repository }}
         run: python3 scripts/archive/sync_sweep_enterprise_wiki.py wiki-source "$MODE"
+      - name: Publish unified portal
+        if: ${{ success() && steps.wiki.outcome == 'success' && (env.SYNC_MODE == 'portal-plan' || (vars.ENTERPRISE_WIKI_PORTAL_ENABLED == 'true' && (env.SYNC_MODE == 'portal-sync' || env.SYNC_MODE == 'all-sync'))) }}
+        env:
+          CONFLUENCE_URL: ${{ vars.CONFLUENCE_URL }}
+          CONFLUENCE_SPACE_KEY: ${{ vars.CONFLUENCE_SPACE_KEY }}
+          CONFLUENCE_PARENT_PAGE_ID: ${{ vars.CONFLUENCE_PARENT_PAGE_ID }}
+          CONFLUENCE_TOKEN: ${{ secrets.CONFLUENCE_TOKEN }}
+          MODE: ${{ env.SYNC_MODE == 'portal-plan' && 'portal-plan' || 'portal-sync' }}
+          SOURCE_REPO: ${{ github.repository }}
+        run: python3 scripts/archive/sync_portal_enterprise_wiki.py wiki-source "$MODE"
